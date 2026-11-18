@@ -1,6 +1,26 @@
 import { contextBridge, ipcRenderer } from "electron";
 
+interface DesktopStatus {
+  version: string;
+  mode: "development" | "preview" | "production" | "portable";
+  isPackaged: boolean;
+  isDev: boolean;
+  isPreview: boolean;
+  isPortable: boolean;
+  userDataPath: string;
+  migrationStatus: string;
+  shortcut: string;
+  shortcutRegistered: boolean;
+  apiKeyConfigured: boolean;
+  apiKeySource: "saved" | "environment" | "env-file" | "none";
+  apiKeyEncrypted: boolean | null;
+}
+
+type KeyResult = { ok: boolean; error?: string; status?: DesktopStatus };
+
 // ─── Expose safe API to renderer (Next.js pages) ──────────────────────────────
+// The Gemini API key is write-only from the renderer's point of view: it can be
+// saved or cleared, but is never returned to the page.
 contextBridge.exposeInMainWorld("electronAPI", {
   /** Copy text to system clipboard */
   copyToClipboard: (text: string): Promise<boolean> =>
@@ -32,15 +52,29 @@ contextBridge.exposeInMainWorld("electronAPI", {
   getPlatform: (): Promise<string> =>
     ipcRenderer.invoke("get-platform"),
 
-  /** Listen for OCR image ready (sent from screen capture overlay) */
-  onOcrImageReady: (
-    callback: (dataURL: string) => void
-  ): (() => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, dataURL: string) =>
-      callback(dataURL);
+  /** Get application version from Electron main process (app.getVersion()) */
+  getAppVersion: (): Promise<string> =>
+    ipcRenderer.invoke("get-app-version"),
+
+  /**
+   * Listen for "a captured image is waiting" notifications from the overlay.
+   * Call consumePendingOcrImage() to receive the image. Returns a cleanup function.
+   */
+  onOcrImageReady: (callback: () => void): (() => void) => {
+    const handler = () => callback();
     ipcRenderer.on("ocr-image-ready", handler);
-    // Return cleanup function
     return () => ipcRenderer.removeListener("ocr-image-ready", handler);
+  },
+
+  /** Take the pending captured image (PNG data URL) once, or null if none. */
+  consumePendingOcrImage: (): Promise<string | null> =>
+    ipcRenderer.invoke("consume-pending-ocr-image"),
+
+  /** Listen for native screen-capture failures. Returns a cleanup function. */
+  onCaptureError: (callback: (message: string) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, message: string) => callback(message);
+    ipcRenderer.on("ocr-capture-error", handler);
+    return () => ipcRenderer.removeListener("ocr-capture-error", handler);
   },
 
   /**
@@ -61,7 +95,22 @@ contextBridge.exposeInMainWorld("electronAPI", {
     return () => ipcRenderer.removeListener("navigate-to", handler);
   },
 
+  /** Desktop runtime info (version, data folder, shortcut + API key status). */
+  getDesktopStatus: (): Promise<DesktopStatus | null> =>
+    ipcRenderer.invoke("get-desktop-status"),
+
+  /** Save the Gemini API key (encrypted in the user data folder). */
+  setGeminiApiKey: (key: string): Promise<KeyResult> =>
+    ipcRenderer.invoke("set-gemini-api-key", key),
+
+  /** Remove the saved Gemini API key. */
+  clearGeminiApiKey: (): Promise<KeyResult> =>
+    ipcRenderer.invoke("clear-gemini-api-key"),
+
+  /** Open the user data folder in Explorer. */
+  openUserDataFolder: (): Promise<void> =>
+    ipcRenderer.invoke("open-user-data-folder"),
+
   /** Check if running inside Electron */
   isElectron: true as const,
 });
-

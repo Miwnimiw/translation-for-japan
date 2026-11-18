@@ -102,9 +102,36 @@
         endX = 0,
         endY = 0;
       let hasSelection = false;
+      let isFinalized = false;
+
+      function releaseCanvas(targetCanvas) {
+        if (!targetCanvas) return;
+        const targetCtx = targetCanvas.getContext("2d");
+        if (targetCtx) {
+          targetCtx.clearRect(0, 0, targetCanvas.width, targetCanvas.height);
+        }
+        targetCanvas.width = 0;
+        targetCanvas.height = 0;
+      }
+
+      function releaseImage(img) {
+        if (!img) return;
+        img.onload = null;
+        img.onerror = null;
+        img.src = "";
+      }
+
+      function releaseOverlayResources(offscreenCanvas) {
+        window.removeEventListener("resize", resizeCanvas);
+        releaseCanvas(offscreenCanvas);
+        releaseImage(screenshotImg);
+        screenshotImg = null;
+        releaseCanvas(canvas);
+      }
 
       // Resize canvas to window
       function resizeCanvas() {
+        if (isFinalized) return;
         canvas.width = window.innerWidth;
         canvas.height = window.innerHeight;
         draw();
@@ -115,8 +142,15 @@
 
       // ── Receive screenshot from main ──────────────────────────────────────
       window.overlayAPI.onScreenshotReady((dataURL) => {
+        if (isFinalized) return;
+        releaseImage(screenshotImg);
+        screenshotImg = null;
         const img = new Image();
         img.onload = () => {
+          if (isFinalized) {
+            releaseImage(img);
+            return;
+          }
           screenshotImg = img;
           draw();
         };
@@ -241,9 +275,16 @@
       });
 
       // ── Keyboard ──────────────────────────────────────────────────────────
+      function cancelCapture() {
+        if (isFinalized) return;
+        isFinalized = true;
+        releaseOverlayResources(null);
+        window.overlayAPI.cancel();
+      }
+
       document.addEventListener("keydown", (e) => {
         if (e.key === "Escape") {
-          window.overlayAPI.cancel();
+          cancelCapture();
         }
         if (e.key === "Enter" && hasSelection) {
           confirmCapture();
@@ -254,19 +295,21 @@
       confirmBtn.addEventListener("click", confirmCapture);
 
       function confirmCapture() {
+        if (isFinalized) return;
         const rect = getRect();
         if (rect.w <= 0 || rect.h <= 0) return;
+        isFinalized = true;
 
-        // Crop from screenshot image
+        // Crop from screenshot image at full physical resolution (sharper OCR on HiDPI)
+        const scaleX = screenshotImg ? screenshotImg.width / canvas.width : 1;
+        const scaleY = screenshotImg ? screenshotImg.height / canvas.height : 1;
         const offscreen = document.createElement("canvas");
-        offscreen.width = rect.w;
-        offscreen.height = rect.h;
+        offscreen.width = Math.max(1, Math.round(rect.w * scaleX));
+        offscreen.height = Math.max(1, Math.round(rect.h * scaleY));
         const octx = offscreen.getContext("2d");
 
-        if (screenshotImg) {
+        if (screenshotImg && octx) {
           // Map canvas coords → screenshot coords
-          const scaleX = screenshotImg.width / canvas.width;
-          const scaleY = screenshotImg.height / canvas.height;
           octx.drawImage(
             screenshotImg,
             rect.x * scaleX,
@@ -275,12 +318,13 @@
             rect.h * scaleY,
             0,
             0,
-            rect.w,
-            rect.h
+            offscreen.width,
+            offscreen.height
           );
         }
 
         const croppedDataURL = offscreen.toDataURL("image/png");
+        releaseOverlayResources(offscreen);
         window.overlayAPI.sendRegion(croppedDataURL);
       }
     </script>

@@ -1,17 +1,19 @@
 {
   "name": "kotoba-japanese-english-translator",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "main": "electron/dist/main.js",
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "next build && node scripts/prepare-standalone.mjs",
     "start": "next start",
     "lint": "next lint",
     "electron:compile": "tsc -p electron/tsconfig.json",
-    "electron:dev": "concurrently \"next dev -p 3399\" \"wait-on http://localhost:3399 && cross-env NODE_ENV=development electron .\"",
-    "electron:build": "next build && npm run electron:compile && electron-builder",
-    "electron:preview": "npm run electron:compile && electron ."
+    "electron:dev": "npm run electron:compile && concurrently --kill-others --kill-others-on-fail \"next dev -p 3399\" \"wait-on http://localhost:3399 && cross-env NODE_ENV=development node scripts/launch-electron-sanitized.cjs\"",
+    "electron:build": "npm run build && npm run electron:compile && electron-builder && node scripts/collect-release.mjs",
+    "electron:preview": "npm run electron:compile && node scripts/launch-electron-sanitized.cjs",
+    "dist:win": "npm run build && npm run electron:compile && electron-builder --win nsis && node scripts/collect-release.mjs",
+    "dist:portable": "npm run build && npm run electron:compile && electron-builder --win portable && node scripts/collect-release.mjs"
   },
   "dependencies": {
     "@google/generative-ai": "^0.21.0",

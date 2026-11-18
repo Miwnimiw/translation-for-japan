@@ -7,6 +7,8 @@
 
 # production
 /build
+/dist-electron/
+/release/
 
 # env files — never commit your real API key
 .env

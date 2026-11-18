@@ -12,9 +12,16 @@ export type TargetLanguageType = z.infer<typeof TargetLanguageEnum>;
 export const TranslationTaskEnum = z.enum(["translation", "vocabulary"]);
 export type TranslationTaskType = z.infer<typeof TranslationTaskEnum>;
 
+export const MAX_TRANSLATION_TEXT_LENGTH = 4000;
+export const MAX_VOCABULARY_TEXT_LENGTH = 1200;
+export const MAX_CONTEXT_SENTENCES = 3;
+export const MAX_CONTEXT_SENTENCE_LENGTH = 300;
+export const VOCABULARY_LENGTH_ERROR_MESSAGE =
+  "ข้อความสำหรับวิเคราะห์คำศัพท์และไวยากรณ์เชิงลึกต้องไม่เกิน 1,200 ตัวอักษร (แนะนำให้ลากคลุมเฉพาะประโยคที่ต้องการวิเคราะห์)";
+
 /**
  * Request schema for POST /api/translate
- * Supports both new standard contract (sourceLanguage, targetLanguage, task)
+ * Supports both new standard contract (sourceLanguage, targetLanguage, task, context)
  * and backward-compatible legacy payload (language).
  */
 export const TranslationRequestSchema = z
@@ -23,17 +30,35 @@ export const TranslationRequestSchema = z
       .string()
       .trim()
       .min(1, "กรุณาป้อนข้อความที่ต้องการแปล")
-      .max(4000, "ข้อความยาวเกินไป (สูงสุด 4000 ตัวอักษร)"),
+      .max(
+        MAX_TRANSLATION_TEXT_LENGTH,
+        `ข้อความยาวเกินไป (สูงสุด ${MAX_TRANSLATION_TEXT_LENGTH} ตัวอักษร)`
+      ),
     sourceLanguage: SourceLanguageChoiceEnum.optional(),
     language: SourceLanguageChoiceEnum.optional(),
     targetLanguage: TargetLanguageEnum.optional().default("Thai"),
     task: TranslationTaskEnum.optional().default("translation"),
+    context: z
+      .array(z.string().trim().min(1).max(MAX_CONTEXT_SENTENCE_LENGTH))
+      .max(MAX_CONTEXT_SENTENCES)
+      .optional(),
+  })
+  .superRefine((val, ctx) => {
+    const effectiveTask = val.task ?? "translation";
+    if (effectiveTask === "vocabulary" && val.text.length > MAX_VOCABULARY_TEXT_LENGTH) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["text"],
+        message: VOCABULARY_LENGTH_ERROR_MESSAGE,
+      });
+    }
   })
   .transform((val) => ({
     text: val.text,
     sourceLanguage: (val.sourceLanguage ?? val.language ?? "auto") as SourceLanguageChoiceType,
     targetLanguage: val.targetLanguage,
     task: val.task,
+    context: val.context,
   }));
 
 export type TranslationRequestInput = z.input<typeof TranslationRequestSchema>;

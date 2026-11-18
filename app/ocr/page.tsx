@@ -36,9 +36,14 @@ export default function OcrPage() {
 
   // Screen capture & Region Selection states
   const [screenCanvas, setScreenCanvas] = useState<HTMLCanvasElement | null>(null);
+  const screenCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [isCapturingScreen, setIsCapturingScreen] = useState(false);
   const [isOcrLoading, setIsOcrLoading] = useState(false);
   const [ocrError, setOcrError] = useState<string | null>(null);
+  const ocrRequestIdRef = useRef(0);
+  const ocrAbortControllerRef = useRef<AbortController | null>(null);
+  const isMountedRef = useRef(true);
+  const mountGenerationRef = useRef(0);
 
   // Modal popup for OCR result
   const [modalText, setModalText] = useState<string | null>(null);
@@ -56,13 +61,106 @@ export default function OcrPage() {
   const [vocabResult, setVocabResult] = useState<TranslationResult | null>(null);
   const [savedCard, setSavedCard] = useState(false);
   const [savedTextSuccess, setSavedTextSuccess] = useState(false);
+  const directTranslateRequestIdRef = useRef(0);
+  const directTranslateAbortControllerRef = useRef<AbortController | null>(null);
 
-  // Detect Electron environment (client-side only)
-  const isElectron = typeof window !== "undefined" && !!window.electronAPI?.isElectron;
+  // Detect Electron environment after mount (avoids SSR/client hydration mismatch)
+  const [isElectron, setIsElectron] = useState(false);
+  useEffect(() => {
+    setIsElectron(!!window.electronAPI?.isElectron);
+  }, []);
 
   // -------------------------------------------------------------
   // 1. Screen Capture API Implementation
   // -------------------------------------------------------------
+
+  const releaseCanvasResource = useCallback((canvas: HTMLCanvasElement | null | undefined) => {
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+    canvas.width = 0;
+    canvas.height = 0;
+  }, []);
+
+  const clearScreenCanvas = useCallback(() => {
+    if (screenCanvasRef.current) {
+      releaseCanvasResource(screenCanvasRef.current);
+      screenCanvasRef.current = null;
+    }
+    setScreenCanvas((prev) => {
+      releaseCanvasResource(prev);
+      return null;
+    });
+  }, [releaseCanvasResource]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    const generation = ++mountGenerationRef.current;
+    const isUnmountedGeneration = () =>
+      !isMountedRef.current && mountGenerationRef.current === generation;
+
+    return () => {
+      isMountedRef.current = false;
+      if (screenCanvasRef.current) {
+        releaseCanvasResource(screenCanvasRef.current);
+        screenCanvasRef.current = null;
+      }
+      queueMicrotask(() => {
+        if (!isUnmountedGeneration()) {
+          return;
+        }
+        ocrRequestIdRef.current += 1;
+        if (ocrAbortControllerRef.current) {
+          ocrAbortControllerRef.current.abort();
+          ocrAbortControllerRef.current = null;
+        }
+      });
+    };
+  }, [releaseCanvasResource]);
+
+  const beginOcrRequest = useCallback(() => {
+    if (ocrAbortControllerRef.current) {
+      ocrAbortControllerRef.current.abort();
+      ocrAbortControllerRef.current = null;
+    }
+    const requestId = ++ocrRequestIdRef.current;
+    const controller = new AbortController();
+    ocrAbortControllerRef.current = controller;
+    return { requestId, controller };
+  }, []);
+
+  const isCurrentOcrRequest = useCallback(
+    (requestId: number, controller: AbortController) => {
+      return (
+        isMountedRef.current &&
+        ocrRequestIdRef.current === requestId &&
+        ocrAbortControllerRef.current === controller &&
+        !controller.signal.aborted
+      );
+    },
+    []
+  );
+
+  const cancelActiveOcrRequest = useCallback((resetUiState = true) => {
+    ocrRequestIdRef.current += 1;
+    if (ocrAbortControllerRef.current) {
+      ocrAbortControllerRef.current.abort();
+      ocrAbortControllerRef.current = null;
+    }
+    if (resetUiState && isMountedRef.current) {
+      setIsOcrLoading(false);
+    }
+  }, []);
+
+  function isAbortError(err: unknown, controller: AbortController): boolean {
+    return (
+      controller.signal.aborted ||
+      (err instanceof DOMException && err.name === "AbortError") ||
+      (err instanceof Error && err.name === "AbortError")
+    );
+  }
 
   const startScreenCapture = useCallback(async () => {
     if (isCapturingScreen || isOcrLoading || screenCanvas) return;
@@ -86,6 +184,7 @@ export default function OcrPage() {
     setIsCapturingScreen(true);
 
     let stream: MediaStream | null = null;
+    let video: HTMLVideoElement | null = null;
     try {
       // Prompt screen sharing picker
       stream = await navigator.mediaDevices.getDisplayMedia({
@@ -96,21 +195,21 @@ export default function OcrPage() {
       });
 
       // Capture single video frame onto an offscreen canvas
-      const video = document.createElement("video");
+      video = document.createElement("video");
       video.srcObject = stream;
       video.muted = true;
       video.playsInline = true;
 
       await new Promise<void>((resolve, reject) => {
-        video.onloadedmetadata = async () => {
+        video!.onloadedmetadata = async () => {
           try {
-            await video.play();
+            await video!.play();
             resolve();
           } catch (err) {
             reject(err);
           }
         };
-        video.onerror = () => reject(new Error("ไม่สามารถเปิดสตรีมหน้าจอได้"));
+        video!.onerror = () => reject(new Error("ไม่สามารถเปิดสตรีมหน้าจอได้"));
       });
 
       // Brief delay to ensure a crisp frame is rendered
@@ -120,15 +219,24 @@ export default function OcrPage() {
       canvas.width = video.videoWidth;
       canvas.height = video.videoHeight;
       const ctx = canvas.getContext("2d");
-      if (!ctx) throw new Error("ไม่สามารถสร้าง Canvas Context ได้");
+      if (!ctx) {
+        releaseCanvasResource(canvas);
+        throw new Error("ไม่สามารถสร้าง Canvas Context ได้");
+      }
 
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
       // Stop all tracks immediately so sharing indicator disappears
       stream.getTracks().forEach((track) => track.stop());
+      video.pause();
       video.srcObject = null;
+      video = null;
 
-      // Open selection overlay
+      // Open selection overlay (release any prior canvas first)
+      if (screenCanvasRef.current && screenCanvasRef.current !== canvas) {
+        releaseCanvasResource(screenCanvasRef.current);
+      }
+      screenCanvasRef.current = canvas;
       setScreenCanvas(canvas);
     } catch (err) {
       // User cancelled picker dialog or permission denied
@@ -142,19 +250,36 @@ export default function OcrPage() {
       if (stream) {
         stream.getTracks().forEach((track) => track.stop());
       }
+      if (video) {
+        video.onloadedmetadata = null;
+        video.onerror = null;
+        video.pause();
+        video.srcObject = null;
+      }
       setIsCapturingScreen(false);
     }
-  }, [isCapturingScreen, isOcrLoading, screenCanvas]);
+  }, [isCapturingScreen, isOcrLoading, releaseCanvasResource, screenCanvas]);
 
   // -------------------------------------------------------------
-  // 1b. Electron IPC listener: ocr-image-ready
-  //     Fires when the native overlay sends a cropped dataURL.
+  // 1b. Electron IPC: native overlay capture → OCR
+  //     The main process keeps the captured image until this page takes it,
+  //     so captures started from any page (or any app) land here.
   // -------------------------------------------------------------
 
   useEffect(() => {
-    if (typeof window === "undefined" || !window.electronAPI?.onOcrImageReady) return;
+    const api = typeof window !== "undefined" ? window.electronAPI : undefined;
+    if (!api?.consumePendingOcrImage) return;
 
-    const cleanup = window.electronAPI.onOcrImageReady(async (dataURL: string) => {
+    async function processPendingCapture() {
+      // Note: no "disposed" check here — in React Strict Mode the first effect
+      // run may take the image just before its cleanup, and it must not be lost.
+      const dataURL = await api!.consumePendingOcrImage();
+      if (!dataURL || typeof dataURL !== "string" || !dataURL.startsWith("data:image/")) {
+        return;
+      }
+      if (!isMountedRef.current) return;
+
+      const { requestId, controller } = beginOcrRequest();
       setIsOcrLoading(true);
       setOcrError(null);
 
@@ -162,12 +287,20 @@ export default function OcrPage() {
         // Convert dataURL → Blob → FormData → /api/ocr
         const res = await fetch(dataURL);
         const blob = await res.blob();
+        if (!isCurrentOcrRequest(requestId, controller)) return;
 
         const formData = new FormData();
         formData.append("image", blob, "electron-screen-capture.png");
 
-        const ocrRes = await fetch("/api/ocr", { method: "POST", body: formData });
+        const ocrRes = await fetch("/api/ocr", {
+          method: "POST",
+          body: formData,
+          signal: controller.signal,
+        });
+        if (!isCurrentOcrRequest(requestId, controller)) return;
+
         const data = await ocrRes.json();
+        if (!isCurrentOcrRequest(requestId, controller)) return;
 
         if (!ocrRes.ok) {
           throw new Error(data.error?.message || data.error || "อ่านข้อความไม่สำเร็จ");
@@ -178,18 +311,39 @@ export default function OcrPage() {
           throw new Error("ไม่พบข้อความที่อ่านได้ในพื้นที่ที่เลือก กรุณาลองเลือกพื้นที่ใหม่");
         }
 
+        if (!isCurrentOcrRequest(requestId, controller)) return;
         setText(extracted);
         setModalText(extracted);
       } catch (err) {
+        if (isAbortError(err, controller) || !isCurrentOcrRequest(requestId, controller)) {
+          return;
+        }
         setOcrError(err instanceof Error ? err.message : "เกิดข้อผิดพลาดในการอ่านข้อความ");
       } finally {
-        setIsOcrLoading(false);
+        if (ocrRequestIdRef.current === requestId) {
+          ocrAbortControllerRef.current = null;
+          if (isMountedRef.current) {
+            setIsOcrLoading(false);
+          }
+        }
       }
+    }
+
+    // A capture may already be waiting (we were navigated here to handle it).
+    processPendingCapture();
+    const offReady = api.onOcrImageReady(() => {
+      processPendingCapture();
+    });
+    const offError = api.onCaptureError((message) => {
+      if (!isMountedRef.current) return;
+      setOcrError(`จับภาพหน้าจอไม่สำเร็จ: ${message}`);
     });
 
-    return cleanup;
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    return () => {
+      offReady();
+      offError();
+    };
+  }, [beginOcrRequest, isCurrentOcrRequest]);
 
   // -------------------------------------------------------------
   // 2. Keyboard Shortcut Listener (Ctrl + Shift + E)
@@ -222,17 +376,24 @@ export default function OcrPage() {
   // -------------------------------------------------------------
 
   async function handleRegionSelected(croppedCanvas: HTMLCanvasElement) {
-    // Close overlay
-    setScreenCanvas(null);
+    // Close overlay and release the full-screen source canvas backing store
+    clearScreenCanvas();
+    const { requestId, controller } = beginOcrRequest();
     setIsOcrLoading(true);
     setOcrError(null);
 
     try {
-      // Convert canvas to PNG blob
-      const blob = await new Promise<Blob | null>((resolve) =>
-        croppedCanvas.toBlob((b) => resolve(b), "image/png")
-      );
+      // Convert cropped canvas to PNG blob before releasing croppedCanvas
+      let blob: Blob | null = null;
+      try {
+        blob = await new Promise<Blob | null>((resolve) =>
+          croppedCanvas.toBlob((b) => resolve(b), "image/png")
+        );
+      } finally {
+        releaseCanvasResource(croppedCanvas);
+      }
 
+      if (!isCurrentOcrRequest(requestId, controller)) return;
       if (!blob) throw new Error("ไม่สามารถแปลงภาพสำหรับ OCR ได้");
 
       const formData = new FormData();
@@ -241,9 +402,13 @@ export default function OcrPage() {
       const res = await fetch("/api/ocr", {
         method: "POST",
         body: formData,
+        signal: controller.signal,
       });
+      if (!isCurrentOcrRequest(requestId, controller)) return;
 
       const data = await res.json();
+      if (!isCurrentOcrRequest(requestId, controller)) return;
+
       if (!res.ok) {
         throw new Error(data.error?.message || data.error || "อ่านข้อความไม่สำเร็จ");
       }
@@ -253,13 +418,22 @@ export default function OcrPage() {
         throw new Error("ไม่พบข้อความที่อ่านได้ในพื้นที่ที่เลือก กรุณาลองเลือกพื้นที่ใหม่");
       }
 
+      if (!isCurrentOcrRequest(requestId, controller)) return;
       // Update textarea and open result modal
       setText(extracted);
       setModalText(extracted);
     } catch (err) {
+      if (isAbortError(err, controller) || !isCurrentOcrRequest(requestId, controller)) {
+        return;
+      }
       setOcrError(err instanceof Error ? err.message : "เกิดข้อผิดพลาดในการอ่านข้อความ");
     } finally {
-      setIsOcrLoading(false);
+      if (ocrRequestIdRef.current === requestId) {
+        ocrAbortControllerRef.current = null;
+        if (isMountedRef.current) {
+          setIsOcrLoading(false);
+        }
+      }
     }
   }
 
@@ -291,6 +465,28 @@ export default function OcrPage() {
   // 5. Image File Upload Handlers (Phase 3 requirements)
   // -------------------------------------------------------------
 
+  const clearUploadedImage = useCallback(() => {
+    setImageFile(null);
+    setImagePreview(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!imageFile) {
+      setImagePreview(null);
+      return;
+    }
+
+    const objectUrl = URL.createObjectURL(imageFile);
+    setImagePreview(objectUrl);
+
+    return () => {
+      URL.revokeObjectURL(objectUrl);
+    };
+  }, [imageFile]);
+
   function handleFileSelect(file: File) {
     const allowed = ["image/jpeg", "image/jpg", "image/png", "image/webp"];
     if (!allowed.includes(file.type)) {
@@ -304,28 +500,49 @@ export default function OcrPage() {
 
     setOcrError(null);
     setImageFile(file);
-    setImagePreview(URL.createObjectURL(file));
   }
 
   async function handleExtractFromUploadedImage() {
-    if (!imageFile) return;
+    if (!imageFile || isOcrLoading) return;
+    const { requestId, controller } = beginOcrRequest();
     setIsOcrLoading(true);
     setOcrError(null);
     try {
       const formData = new FormData();
       formData.append("image", imageFile);
-      const res = await fetch("/api/ocr", { method: "POST", body: formData });
+      const res = await fetch("/api/ocr", {
+        method: "POST",
+        body: formData,
+        signal: controller.signal,
+      });
+      if (!isCurrentOcrRequest(requestId, controller)) return;
+
       const data = await res.json();
+      if (!isCurrentOcrRequest(requestId, controller)) return;
+
       if (!res.ok) {
         throw new Error(data.error?.message || data.error || "อ่านข้อความจากรูปภาพไม่สำเร็จ");
       }
       const extracted = String(data.text || "").trim();
+      if (!extracted) {
+        throw new Error("ไม่พบข้อความที่อ่านได้ในรูปภาพที่เลือก กรุณาลองเลือกรูปภาพใหม่");
+      }
+      if (!isCurrentOcrRequest(requestId, controller)) return;
       setText(extracted);
       setModalText(extracted);
+      clearUploadedImage();
     } catch (err) {
+      if (isAbortError(err, controller) || !isCurrentOcrRequest(requestId, controller)) {
+        return;
+      }
       setOcrError(err instanceof Error ? err.message : "เกิดข้อผิดพลาดที่ไม่ทราบสาเหตุ");
     } finally {
-      setIsOcrLoading(false);
+      if (ocrRequestIdRef.current === requestId) {
+        ocrAbortControllerRef.current = null;
+        if (isMountedRef.current) {
+          setIsOcrLoading(false);
+        }
+      }
     }
   }
 
@@ -333,12 +550,30 @@ export default function OcrPage() {
   // 6. Direct Translation on OCR Page
   // -------------------------------------------------------------
 
+  useEffect(() => {
+    return () => {
+      directTranslateRequestIdRef.current += 1;
+      if (directTranslateAbortControllerRef.current) {
+        directTranslateAbortControllerRef.current.abort();
+        directTranslateAbortControllerRef.current = null;
+      }
+    };
+  }, []);
+
   async function runDirectTranslate(forcedLang: "Japanese" | "English" | "auto" = "auto") {
     const trimmed = text.trim();
     if (!trimmed) {
       setTranslateError("ไม่มีข้อความให้แปล กรุณาพิมพ์หรืออ่านข้อความจากภาพก่อน");
       return;
     }
+
+    if (directTranslateAbortControllerRef.current) {
+      directTranslateAbortControllerRef.current.abort();
+      directTranslateAbortControllerRef.current = null;
+    }
+    const requestId = ++directTranslateRequestIdRef.current;
+    const controller = new AbortController();
+    directTranslateAbortControllerRef.current = controller;
 
     setTranslating(true);
     setTranslateError(null);
@@ -355,18 +590,51 @@ export default function OcrPage() {
           targetLanguage: "Thai",
           task: "translation",
         }),
+        signal: controller.signal,
       });
 
+      if (
+        !isMountedRef.current ||
+        requestId !== directTranslateRequestIdRef.current ||
+        controller.signal.aborted
+      ) {
+        return;
+      }
+
+      if (res.status === 499) {
+        return;
+      }
+
       const body = await res.json();
+      if (
+        !isMountedRef.current ||
+        requestId !== directTranslateRequestIdRef.current ||
+        controller.signal.aborted
+      ) {
+        return;
+      }
+
       if (!res.ok || !body.success) {
         throw new Error(body?.error?.message || "แปลข้อความไม่สำเร็จ");
       }
 
       setTranslationData(body.data as TranslationData);
     } catch (err) {
+      if (
+        isAbortError(err, controller) ||
+        !isMountedRef.current ||
+        requestId !== directTranslateRequestIdRef.current
+      ) {
+        return;
+      }
       setTranslateError(err instanceof Error ? err.message : "เกิดข้อผิดพลาดในการแปล");
     } finally {
-      setTranslating(false);
+      if (directTranslateRequestIdRef.current === requestId) {
+        directTranslateAbortControllerRef.current = null;
+        if (isMountedRef.current) {
+          setTranslating(false);
+        }
+      }
     }
   }
 
@@ -461,12 +729,12 @@ export default function OcrPage() {
             {isElectron
               ? "กดปุ่มนี้หรือกด Ctrl+Shift+E จากแอปใดก็ได้ เพื่อเปิด Overlay จับข้อความ"
               : <>
-                  กดปุ่มนี้หรือกดคีย์ลัด{" "}
-                  <kbd className="px-1.5 py-0.5 rounded bg-paper dark:bg-paper-dark border border-line dark:border-line-dark font-mono text-[11px] text-ink dark:text-ink-dark">
-                    Ctrl + Shift + E
-                  </kbd>{" "}
-                  เพื่อเริ่มจับภาพพื้นที่หน้าจอ
-                </>
+                กดปุ่มนี้หรือกดคีย์ลัด{" "}
+                <kbd className="px-1.5 py-0.5 rounded bg-paper dark:bg-paper-dark border border-line dark:border-line-dark font-mono text-[11px] text-ink dark:text-ink-dark">
+                  Ctrl + Shift + E
+                </kbd>{" "}
+                เพื่อเริ่มจับภาพพื้นที่หน้าจอ
+              </>
             }
           </p>
         </div>
@@ -492,31 +760,28 @@ export default function OcrPage() {
       <div className="flex gap-2 mb-5">
         <button
           onClick={() => setMode("screen")}
-          className={`focus-ring inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium rounded-full px-4 py-1.5 border transition-colors ${
-            mode === "screen"
-              ? "bg-ai-600 border-ai-600 text-white"
-              : "border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/60 hover:border-ai-300"
-          }`}
+          className={`focus-ring inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium rounded-full px-4 py-1.5 border transition-colors ${mode === "screen"
+            ? "bg-ai-600 border-ai-600 text-white"
+            : "border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/60 hover:border-ai-300"
+            }`}
         >
           <Monitor size={14} /> Screen Region Capture
         </button>
         <button
           onClick={() => setMode("upload")}
-          className={`focus-ring inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium rounded-full px-4 py-1.5 border transition-colors ${
-            mode === "upload"
-              ? "bg-ai-600 border-ai-600 text-white"
-              : "border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/60 hover:border-ai-300"
-          }`}
+          className={`focus-ring inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium rounded-full px-4 py-1.5 border transition-colors ${mode === "upload"
+            ? "bg-ai-600 border-ai-600 text-white"
+            : "border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/60 hover:border-ai-300"
+            }`}
         >
           <Upload size={14} /> Upload Image (JPG/PNG)
         </button>
         <button
           onClick={() => setMode("extractor")}
-          className={`focus-ring inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium rounded-full px-4 py-1.5 border transition-colors ${
-            mode === "extractor"
-              ? "bg-ai-600 border-ai-600 text-white"
-              : "border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/60 hover:border-ai-300"
-          }`}
+          className={`focus-ring inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium rounded-full px-4 py-1.5 border transition-colors ${mode === "extractor"
+            ? "bg-ai-600 border-ai-600 text-white"
+            : "border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/60 hover:border-ai-300"
+            }`}
         >
           <FileText size={14} /> Manual Text Extractor
         </button>
@@ -587,6 +852,7 @@ export default function OcrPage() {
             onChange={(e) => {
               const f = e.target.files?.[0];
               if (f) handleFileSelect(f);
+              e.target.value = "";
             }}
           />
           {!imagePreview ? (
@@ -603,11 +869,10 @@ export default function OcrPage() {
                 if (f) handleFileSelect(f);
               }}
               onClick={() => fileInputRef.current?.click()}
-              className={`cursor-pointer w-full flex flex-col items-center justify-center gap-2.5 border-2 border-dashed rounded-xl py-10 transition-colors ${
-                isDragOver
-                  ? "border-ai-500 bg-ai-50/50 dark:bg-ai-700/20 text-ai-600"
-                  : "border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/60 hover:border-ai-300 hover:text-ai-600"
-              }`}
+              className={`cursor-pointer w-full flex flex-col items-center justify-center gap-2.5 border-2 border-dashed rounded-xl py-10 transition-colors ${isDragOver
+                ? "border-ai-500 bg-ai-50/50 dark:bg-ai-700/20 text-ai-600"
+                : "border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/60 hover:border-ai-300 hover:text-ai-600"
+                }`}
             >
               <Upload size={24} />
               <div className="text-center">
@@ -629,10 +894,7 @@ export default function OcrPage() {
                   className="max-h-72 rounded-lg border border-line dark:border-line-dark object-contain"
                 />
                 <button
-                  onClick={() => {
-                    setImageFile(null);
-                    setImagePreview(null);
-                  }}
+                  onClick={clearUploadedImage}
                   aria-label="ลบรูปภาพ"
                   className="focus-ring absolute -top-2 -right-2 bg-paper dark:bg-paper-dark border border-line dark:border-line-dark rounded-full p-1 text-ink-soft hover:text-vermilion shadow"
                 >
@@ -666,9 +928,18 @@ export default function OcrPage() {
 
       {/* Loading Animation during OCR */}
       {isOcrLoading && (
-        <div className="mb-5 p-4 rounded-xl border border-ai-200 dark:border-ai-700 bg-ai-50 dark:bg-ai-700/20 flex items-center gap-3 text-ai-700 dark:text-ai-200 text-sm animate-pulse">
-          <Loader2 size={18} className="animate-spin text-ai-600 dark:text-ai-300" />
-          <span>กำลังอ่านข้อความจากพื้นที่ที่เลือก...</span>
+        <div className="mb-5 p-4 rounded-xl border border-ai-200 dark:border-ai-700 bg-ai-50 dark:bg-ai-700/20 flex items-center justify-between gap-3 text-ai-700 dark:text-ai-200 text-sm animate-pulse">
+          <div className="flex items-center gap-3">
+            <Loader2 size={18} className="animate-spin text-ai-600 dark:text-ai-300" />
+            <span>กำลังอ่านข้อความจากพื้นที่ที่เลือก...</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => cancelActiveOcrRequest(true)}
+            className="focus-ring text-xs font-medium px-2.5 py-1 rounded border border-ai-300 dark:border-ai-600 hover:bg-ai-100 dark:hover:bg-ai-700/40 transition-colors"
+          >
+            ยกเลิก
+          </button>
         </div>
       )}
 
@@ -797,7 +1068,7 @@ export default function OcrPage() {
         <ScreenRegionSelector
           sourceCanvas={screenCanvas}
           onConfirm={handleRegionSelected}
-          onCancel={() => setScreenCanvas(null)}
+          onCancel={clearScreenCanvas}
         />
       )}
 

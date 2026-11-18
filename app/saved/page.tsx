@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Search, Trash2, Copy, Check, Layers, Pencil, X, ChevronRight,
   Sparkles, Loader2, BookmarkPlus,
@@ -13,6 +13,8 @@ import {
   updateSavedText,
   addFlashcard,
   saveVocabulary,
+  hasCompleteDeepAnalysis,
+  findLocalDeepAnalysis,
 } from "@/lib/storage";
 import { generateId } from "@/lib/id";
 
@@ -34,10 +36,34 @@ export default function SavedTextPage() {
   const [deepAnalysisError, setDeepAnalysisError] = useState<string | null>(null);
   const [deepAnalysisSavedVocab, setDeepAnalysisSavedVocab] = useState(false);
   const [deepAnalysisSavedCard, setDeepAnalysisSavedCard] = useState(false);
+  const deepAnalysisRequestIdRef = useRef(0);
+  const deepAnalysisAbortControllerRef = useRef<AbortController | null>(null);
+  const isMountedRef = useRef(true);
+
+  const cancelActiveDeepAnalysis = useCallback(() => {
+    deepAnalysisRequestIdRef.current += 1;
+    if (deepAnalysisAbortControllerRef.current) {
+      deepAnalysisAbortControllerRef.current.abort();
+      deepAnalysisAbortControllerRef.current = null;
+    }
+  }, []);
+
+  function isAbortError(err: unknown, controller?: AbortController | null): boolean {
+    return (
+      Boolean(controller?.signal.aborted) ||
+      (err instanceof DOMException && err.name === "AbortError") ||
+      (err instanceof Error && err.name === "AbortError")
+    );
+  }
 
   useEffect(() => {
+    isMountedRef.current = true;
     setEntries(getSavedTexts());
-  }, []);
+    return () => {
+      isMountedRef.current = false;
+      cancelActiveDeepAnalysis();
+    };
+  }, [cancelActiveDeepAnalysis]);
 
   const filtered = useMemo(() => {
     return entries.filter((e) => {
@@ -53,10 +79,13 @@ export default function SavedTextPage() {
   }, [entries, query, langFilter]);
 
   function handleDelete(id: string) {
+    if (openId === id) {
+      cancelActiveDeepAnalysis();
+      setOpenId(null);
+    }
     deleteSavedText(id);
     setEntries(getSavedTexts());
     setConfirmDeleteId(null);
-    if (openId === id) setOpenId(null);
   }
 
   function startEdit(entry: SavedTextEntry) {
@@ -80,28 +109,30 @@ export default function SavedTextPage() {
 
   function handleAddFlashcard(entry: SavedTextEntry) {
     const r = entry.result;
-    const vocab = {
+    const savedVocab = saveVocabulary({
       id: generateId("vocab"),
       sourceLanguage: r.sourceLanguage,
       word: r.word,
       reading: r.reading,
+      partOfSpeech: r.partOfSpeech,
       meaning: r.meaning,
       explanation: r.explanation,
       usageNote: r.usageNote,
+      kanjiBreakdown: r.kanjiBreakdown,
       examples: r.examples,
       relatedWords: r.relatedWords,
+      grammarPoints: r.grammarPoints,
       createdAt: new Date().toISOString(),
-    };
-    saveVocabulary(vocab);
+    });
     const card: FlashcardEntry = {
       id: generateId("card"),
-      vocabularyId: vocab.id,
-      word: vocab.word,
-      reading: vocab.reading,
-      meaning: vocab.meaning,
-      explanation: vocab.explanation,
-      examples: vocab.examples,
-      language: vocab.sourceLanguage,
+      vocabularyId: savedVocab.id,
+      word: savedVocab.word,
+      reading: savedVocab.reading,
+      meaning: savedVocab.meaning,
+      explanation: savedVocab.explanation,
+      examples: savedVocab.examples,
+      language: savedVocab.sourceLanguage,
       createdAt: new Date().toISOString(),
       reviewStatus: "new",
     };
@@ -111,17 +142,49 @@ export default function SavedTextPage() {
   }
 
   const openEntry = entries.find((e) => e.id === openId) || null;
+  const openEntryHasCompleteAnalysis = openEntry ? hasCompleteDeepAnalysis(openEntry.result) : false;
 
-  // ── Deep Analysis: reset when modal opens a different entry ─────────────
+  // ── Deep Analysis: reset and abort when modal closes or switches entry ────
   useEffect(() => {
+    cancelActiveDeepAnalysis();
     setDeepAnalysisResult(null);
     setDeepAnalysisError(null);
     setDeepAnalysisLoading(false);
     setDeepAnalysisSavedVocab(false);
     setDeepAnalysisSavedCard(false);
-  }, [openId]);
+  }, [openId, cancelActiveDeepAnalysis]);
 
   async function handleDeepAnalysis(entry: SavedTextEntry) {
+    if (hasCompleteDeepAnalysis(deepAnalysisResult)) {
+      cancelActiveDeepAnalysis();
+      setDeepAnalysisLoading(false);
+      return;
+    }
+    if (hasCompleteDeepAnalysis(entry.result)) {
+      cancelActiveDeepAnalysis();
+      setDeepAnalysisLoading(false);
+      setDeepAnalysisResult(entry.result);
+      return;
+    }
+
+    cancelActiveDeepAnalysis();
+    const requestId = ++deepAnalysisRequestIdRef.current;
+
+    const localAnalysis = findLocalDeepAnalysis(entry.originalText, entry.sourceLanguage);
+    if (localAnalysis) {
+      updateSavedText(entry.id, {
+        result: localAnalysis,
+        reading: localAnalysis.reading || entry.reading,
+      });
+      setEntries(getSavedTexts());
+      setDeepAnalysisLoading(false);
+      setDeepAnalysisResult(localAnalysis);
+      return;
+    }
+
+    const controller = new AbortController();
+    deepAnalysisAbortControllerRef.current = controller;
+
     setDeepAnalysisLoading(true);
     setDeepAnalysisResult(null);
     setDeepAnalysisError(null);
@@ -137,61 +200,109 @@ export default function SavedTextPage() {
           targetLanguage: "Thai",
           task: "vocabulary",
         }),
+        signal: controller.signal,
       });
+
+      if (
+        !isMountedRef.current ||
+        requestId !== deepAnalysisRequestIdRef.current ||
+        controller.signal.aborted
+      ) {
+        return;
+      }
+
+      if (res.status === 499) {
+        return;
+      }
+
       const body = await res.json();
+      if (
+        !isMountedRef.current ||
+        requestId !== deepAnalysisRequestIdRef.current ||
+        controller.signal.aborted
+      ) {
+        return;
+      }
+
       if (!res.ok || !body.success) {
         throw new Error(body?.error?.message || "ไม่สามารถวิเคราะห์ข้อความได้");
       }
       const result = (body.data?.vocabularyDetails || body.result) as TranslationResult;
+      updateSavedText(entry.id, {
+        result,
+        reading: result.reading || entry.reading,
+      });
+      setEntries(getSavedTexts());
       setDeepAnalysisResult(result);
     } catch (err) {
+      if (
+        isAbortError(err, controller) ||
+        !isMountedRef.current ||
+        requestId !== deepAnalysisRequestIdRef.current
+      ) {
+        return;
+      }
       setDeepAnalysisError(err instanceof Error ? err.message : "เกิดข้อผิดพลาดในการวิเคราะห์");
     } finally {
-      setDeepAnalysisLoading(false);
+      if (deepAnalysisRequestIdRef.current === requestId) {
+        deepAnalysisAbortControllerRef.current = null;
+        if (isMountedRef.current) {
+          setDeepAnalysisLoading(false);
+        }
+      }
     }
   }
 
   function handleDeepAnalysisSaveVocab() {
-    if (!deepAnalysisResult) return;
+    const activeResult =
+      deepAnalysisResult ?? (openEntry && hasCompleteDeepAnalysis(openEntry.result) ? openEntry.result : null);
+    if (!activeResult) return;
     saveVocabulary({
       id: generateId("vocab"),
-      sourceLanguage: deepAnalysisResult.sourceLanguage,
-      word: deepAnalysisResult.word,
-      reading: deepAnalysisResult.reading,
-      meaning: deepAnalysisResult.meaning,
-      explanation: deepAnalysisResult.explanation,
-      usageNote: deepAnalysisResult.usageNote,
-      examples: deepAnalysisResult.examples,
-      relatedWords: deepAnalysisResult.relatedWords,
+      sourceLanguage: activeResult.sourceLanguage,
+      word: activeResult.word,
+      reading: activeResult.reading,
+      partOfSpeech: activeResult.partOfSpeech,
+      meaning: activeResult.meaning,
+      explanation: activeResult.explanation,
+      usageNote: activeResult.usageNote,
+      kanjiBreakdown: activeResult.kanjiBreakdown,
+      examples: activeResult.examples,
+      relatedWords: activeResult.relatedWords,
+      grammarPoints: activeResult.grammarPoints,
       createdAt: new Date().toISOString(),
     });
     setDeepAnalysisSavedVocab(true);
   }
 
   function handleDeepAnalysisAddFlashcard() {
-    if (!deepAnalysisResult) return;
-    const vocabId = generateId("vocab");
-    saveVocabulary({
-      id: vocabId,
-      sourceLanguage: deepAnalysisResult.sourceLanguage,
-      word: deepAnalysisResult.word,
-      reading: deepAnalysisResult.reading,
-      meaning: deepAnalysisResult.meaning,
-      explanation: deepAnalysisResult.explanation,
-      usageNote: deepAnalysisResult.usageNote,
-      examples: deepAnalysisResult.examples,
-      relatedWords: deepAnalysisResult.relatedWords,
+    const activeResult =
+      deepAnalysisResult ?? (openEntry && hasCompleteDeepAnalysis(openEntry.result) ? openEntry.result : null);
+    if (!activeResult) return;
+    const savedVocab = saveVocabulary({
+      id: generateId("vocab"),
+      sourceLanguage: activeResult.sourceLanguage,
+      word: activeResult.word,
+      reading: activeResult.reading,
+      partOfSpeech: activeResult.partOfSpeech,
+      meaning: activeResult.meaning,
+      explanation: activeResult.explanation,
+      usageNote: activeResult.usageNote,
+      kanjiBreakdown: activeResult.kanjiBreakdown,
+      examples: activeResult.examples,
+      relatedWords: activeResult.relatedWords,
+      grammarPoints: activeResult.grammarPoints,
       createdAt: new Date().toISOString(),
     });
     addFlashcard({
       id: generateId("card"),
-      vocabularyId: vocabId,
-      word: deepAnalysisResult.word,
-      reading: deepAnalysisResult.reading,
-      meaning: deepAnalysisResult.meaning,
-      explanation: deepAnalysisResult.explanation,
-      examples: deepAnalysisResult.examples,
-      language: deepAnalysisResult.sourceLanguage,
+      vocabularyId: savedVocab.id,
+      word: activeResult.word,
+      reading: activeResult.reading,
+      meaning: activeResult.meaning,
+      explanation: activeResult.explanation,
+      examples: activeResult.examples,
+      language: activeResult.sourceLanguage,
       createdAt: new Date().toISOString(),
       reviewStatus: "new",
     });
@@ -403,7 +514,7 @@ export default function SavedTextPage() {
               </div>
 
               {/* Deep Analysis Button */}
-              {!deepAnalysisResult && !deepAnalysisLoading && (
+              {!deepAnalysisResult && !openEntryHasCompleteAnalysis && !deepAnalysisLoading && (
                 <button
                   onClick={() => handleDeepAnalysis(openEntry)}
                   className="focus-ring w-full inline-flex items-center justify-center gap-2 text-sm font-medium rounded-lg bg-ai-600 text-white px-4 py-2.5 hover:bg-ai-700 transition-colors"
@@ -463,12 +574,18 @@ export default function SavedTextPage() {
               )}
 
               {/* Original ResultCard (existing vocab data) */}
-              {!deepAnalysisResult && !deepAnalysisLoading && openEntry.result.meaning.length > 0 && openEntry.result.explanation && (
+              {!deepAnalysisResult && !deepAnalysisLoading && openEntryHasCompleteAnalysis && (
                 <div>
                   <h3 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50 mb-2">
                     ข้อมูลคำศัพท์ที่บันทึกไว้
                   </h3>
-                  <ResultCard result={openEntry.result} />
+                  <ResultCard
+                    result={openEntry.result}
+                    onSaveVocabulary={handleDeepAnalysisSaveVocab}
+                    onAddFlashcard={handleDeepAnalysisAddFlashcard}
+                    savedVocabulary={deepAnalysisSavedVocab}
+                    savedFlashcard={deepAnalysisSavedCard}
+                  />
                 </div>
               )}
             </div>

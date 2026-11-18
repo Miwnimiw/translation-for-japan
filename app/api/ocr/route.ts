@@ -1,8 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
+  GeminiAbortError,
   GeminiConfigError,
+  GeminiRateLimitError,
   GeminiTimeoutError,
   extractTextFromImage,
+  isGeminiAbortError,
+  isGeminiRateLimitError,
 } from "@/lib/gemini";
 
 export const runtime = "nodejs";
@@ -71,8 +75,12 @@ export async function POST(req: NextRequest) {
 
   try {
     const arrayBuffer = await file.arrayBuffer();
-    const base64Data = Buffer.from(arrayBuffer).toString("base64");
-    const text = await extractTextFromImage(base64Data, file.type);
+    const imageBuffer = Buffer.from(arrayBuffer);
+    const base64Data = imageBuffer.toString("base64");
+    const text = await extractTextFromImage(base64Data, file.type, {
+      signal: req.signal,
+      imageBuffer,
+    });
 
     if (!text || text.trim().length === 0) {
       return NextResponse.json(
@@ -93,6 +101,38 @@ export async function POST(req: NextRequest) {
       text: text.trim(),
     });
   } catch (err) {
+    if (req.signal.aborted || err instanceof GeminiAbortError || isGeminiAbortError(err)) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: {
+            code: "ABORTED",
+            message: "คำขอถูกยกเลิกแล้ว",
+          },
+          message: "คำขอถูกยกเลิกแล้ว",
+        },
+        { status: 499 }
+      );
+    }
+
+    if (err instanceof GeminiRateLimitError || isGeminiRateLimitError(err)) {
+      const rateLimitMessage =
+        err instanceof GeminiRateLimitError
+          ? err.message
+          : "โควตาการเรียกใช้ Gemini API เต็มชั่วคราว กรุณารอสักครู่แล้วลองใหม่อีกครั้ง";
+      return NextResponse.json(
+        {
+          success: false,
+          error: {
+            code: "QUOTA_EXCEEDED",
+            message: rateLimitMessage,
+          },
+          message: rateLimitMessage,
+        },
+        { status: 429 }
+      );
+    }
+
     if (err instanceof GeminiConfigError) {
       console.error("Gemini config error:", err.message);
       return NextResponse.json(

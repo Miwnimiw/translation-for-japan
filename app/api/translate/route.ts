@@ -1,8 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
+  GeminiAbortError,
   GeminiConfigError,
+  GeminiRateLimitError,
   GeminiTimeoutError,
   GeminiTranslationError,
+  isGeminiAbortError,
+  isGeminiRateLimitError,
   translateCore,
   translateText,
 } from "@/lib/gemini";
@@ -43,12 +47,14 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(errorResponse, { status: 400 });
   }
 
-  const { text, sourceLanguage, targetLanguage, task } = parseResult.data;
+  const { text, sourceLanguage, targetLanguage, task, context } = parseResult.data;
 
   try {
     if (task === "vocabulary") {
       // Phase 2: Detailed vocabulary & teacher explanation
-      const vocabResult = await translateText(text, sourceLanguage);
+      const vocabResult = await translateText(text, sourceLanguage, {
+        signal: req.signal,
+      });
       const successResponse: TranslationSuccessResponse = {
         success: true,
         data: {
@@ -65,7 +71,10 @@ export async function POST(req: NextRequest) {
     }
 
     // Phase 1: Pure Translation Core
-    const translationOutput = await translateCore(text, sourceLanguage, targetLanguage);
+    const translationOutput = await translateCore(text, sourceLanguage, targetLanguage, {
+      signal: req.signal,
+      context,
+    });
     const successResponse: TranslationSuccessResponse = {
       success: true,
       data: {
@@ -88,6 +97,32 @@ export async function POST(req: NextRequest) {
     };
     return NextResponse.json(successResponse);
   } catch (err) {
+    if (req.signal.aborted || err instanceof GeminiAbortError || isGeminiAbortError(err)) {
+      const errorResponse: TranslationErrorResponse = {
+        success: false,
+        error: {
+          code: "ABORTED",
+          message: "คำขอถูกยกเลิกแล้ว",
+        },
+      };
+      return NextResponse.json(errorResponse, { status: 499 });
+    }
+
+    if (err instanceof GeminiRateLimitError || isGeminiRateLimitError(err)) {
+      const rateLimitMessage =
+        err instanceof GeminiRateLimitError
+          ? err.message
+          : "โควตาการเรียกใช้ Gemini API เต็มชั่วคราว (Rate Limit) กรุณารอสักครู่แล้วลองใหม่อีกครั้ง";
+      const errorResponse: TranslationErrorResponse = {
+        success: false,
+        error: {
+          code: "QUOTA_EXCEEDED",
+          message: rateLimitMessage,
+        },
+      };
+      return NextResponse.json(errorResponse, { status: 429 });
+    }
+
     if (err instanceof GeminiConfigError) {
       console.error("Gemini config error:", err.message);
       const errorResponse: TranslationErrorResponse = {
@@ -137,9 +172,6 @@ export async function POST(req: NextRequest) {
     } else if (rawMessage.includes("404") || rawMessage.includes("not found")) {
       userMessage = "ไม่พบโมเดล Gemini ที่ระบุในระบบ กรุณาตรวจสอบค่า GEMINI_MODEL ใน .env.local";
       errorCode = "MODEL_NOT_FOUND";
-    } else if (rawMessage.includes("RESOURCE_EXHAUSTED") || rawMessage.includes("quota")) {
-      userMessage = "โควตาการเรียกใช้งาน Gemini API เต็มแล้ว กรุณารอสักครู่แล้วลองใหม่อีกครั้ง";
-      errorCode = "QUOTA_EXCEEDED";
     }
 
     const errorResponse: TranslationErrorResponse = {

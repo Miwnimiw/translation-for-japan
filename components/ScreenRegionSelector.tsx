@@ -22,9 +22,27 @@ export default function ScreenRegionSelector({
   onCancel,
 }: ScreenRegionSelectorProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const isFinalizedRef = useRef(false);
   const [isDragging, setIsDragging] = useState(false);
   const [startPoint, setStartPoint] = useState<{ x: number; y: number } | null>(null);
   const [currentRect, setCurrentRect] = useState<Rect | null>(null);
+
+  const releaseDisplayCanvas = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+    canvas.width = 0;
+    canvas.height = 0;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      releaseDisplayCanvas();
+    };
+  }, [releaseDisplayCanvas]);
 
   // Layout parameters for fitting the image in the viewport with letterboxing
   const [layout, setLayout] = useState<{
@@ -161,8 +179,16 @@ export default function ScreenRegionSelector({
     redraw();
   }, [redraw]);
 
+  const handleCancelSelection = useCallback(() => {
+    if (isFinalizedRef.current) return;
+    isFinalizedRef.current = true;
+    releaseDisplayCanvas();
+    onCancel();
+  }, [onCancel, releaseDisplayCanvas]);
+
   // Crop the selected region and return as canvas
   const handleConfirmCrop = useCallback(() => {
+    if (isFinalizedRef.current) return;
     if (!currentRect || currentRect.w < 5 || currentRect.h < 5) return;
 
     const { drawX, drawY, drawW, drawH, scale } = layout;
@@ -194,7 +220,11 @@ export default function ScreenRegionSelector({
     croppedCanvas.width = nativeCropW;
     croppedCanvas.height = nativeCropH;
     const cropCtx = croppedCanvas.getContext("2d");
-    if (!cropCtx) return;
+    if (!cropCtx) {
+      croppedCanvas.width = 0;
+      croppedCanvas.height = 0;
+      return;
+    }
 
     cropCtx.drawImage(
       sourceCanvas,
@@ -208,15 +238,17 @@ export default function ScreenRegionSelector({
       nativeCropH
     );
 
+    isFinalizedRef.current = true;
+    releaseDisplayCanvas();
     onConfirm(croppedCanvas);
-  }, [currentRect, layout, onConfirm, sourceCanvas]);
+  }, [currentRect, layout, onConfirm, releaseDisplayCanvas, sourceCanvas]);
 
   // Keyboard shortcut listener for Enter and Escape
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
         e.preventDefault();
-        onCancel();
+        handleCancelSelection();
       } else if (e.key === "Enter") {
         e.preventDefault();
         handleConfirmCrop();
@@ -225,7 +257,7 @@ export default function ScreenRegionSelector({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [handleConfirmCrop, onCancel]);
+  }, [handleConfirmCrop, handleCancelSelection]);
 
   // Mouse interaction handlers
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -323,7 +355,7 @@ export default function ScreenRegionSelector({
           )}
 
           <button
-            onClick={onCancel}
+            onClick={handleCancelSelection}
             className="focus-ring inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-rose-400 px-3 py-2.5 transition-colors"
           >
             <X size={14} />

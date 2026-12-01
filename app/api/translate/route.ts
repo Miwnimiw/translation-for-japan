@@ -1,12 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
-  GeminiAbortError,
-  GeminiConfigError,
-  GeminiRateLimitError,
-  GeminiTimeoutError,
-  GeminiTranslationError,
-  isGeminiAbortError,
-  isGeminiRateLimitError,
+  classifyGeminiError,
+  logGeminiError,
+  recordRequestValidationFailure,
   translateCore,
   translateText,
 } from "@/lib/gemini";
@@ -18,11 +14,19 @@ import {
 
 export const runtime = "nodejs";
 
+type TranslateRouteErrorBody = TranslationErrorResponse & {
+  retryAfterSeconds?: number;
+  error: TranslationErrorResponse["error"] & {
+    retryAfterSeconds?: number;
+  };
+};
+
 export async function POST(req: NextRequest) {
   let body: unknown;
   try {
     body = await req.json();
   } catch {
+    recordRequestValidationFailure("translation", 400, "invalid_json");
     const errorResponse: TranslationErrorResponse = {
       success: false,
       error: {
@@ -36,6 +40,7 @@ export async function POST(req: NextRequest) {
   // Validate with Zod
   const parseResult = TranslationRequestSchema.safeParse(body);
   if (!parseResult.success) {
+    recordRequestValidationFailure("translation", 400, "validation_error");
     const firstIssue = parseResult.error.issues[0];
     const errorResponse: TranslationErrorResponse = {
       success: false,
@@ -97,90 +102,45 @@ export async function POST(req: NextRequest) {
     };
     return NextResponse.json(successResponse);
   } catch (err) {
-    if (req.signal.aborted || err instanceof GeminiAbortError || isGeminiAbortError(err)) {
-      const errorResponse: TranslationErrorResponse = {
+    if (req.signal.aborted) {
+      const errorResponse: TranslateRouteErrorBody = {
         success: false,
         error: {
-          code: "ABORTED",
+          code: "REQUEST_ABORTED",
           message: "คำขอถูกยกเลิกแล้ว",
         },
       };
       return NextResponse.json(errorResponse, { status: 499 });
     }
 
-    if (err instanceof GeminiRateLimitError || isGeminiRateLimitError(err)) {
-      const rateLimitMessage =
-        err instanceof GeminiRateLimitError
-          ? err.message
-          : "โควตาการเรียกใช้ Gemini API เต็มชั่วคราว (Rate Limit) กรุณารอสักครู่แล้วลองใหม่อีกครั้ง";
-      const errorResponse: TranslationErrorResponse = {
-        success: false,
-        error: {
-          code: "QUOTA_EXCEEDED",
-          message: rateLimitMessage,
-        },
-      };
-      return NextResponse.json(errorResponse, { status: 429 });
+    const classification = classifyGeminiError(err);
+
+    if (classification.category !== "ABORTED") {
+      logGeminiError({
+        task: task === "vocabulary" ? "vocabulary" : "translation",
+        classification,
+      });
     }
 
-    if (err instanceof GeminiConfigError) {
-      console.error("Gemini config error:", err.message);
-      const errorResponse: TranslationErrorResponse = {
-        success: false,
-        error: {
-          code: "CONFIG_ERROR",
-          message: "เซิร์ฟเวอร์ยังไม่ได้ตั้งค่า GEMINI_API_KEY กรุณาตรวจสอบไฟล์ .env.local",
-        },
-      };
-      return NextResponse.json(errorResponse, { status: 500 });
-    }
-
-    if (err instanceof GeminiTimeoutError) {
-      console.error("Gemini timeout error:", err.message);
-      const errorResponse: TranslationErrorResponse = {
-        success: false,
-        error: {
-          code: "TIMEOUT",
-          message: err.message,
-        },
-      };
-      return NextResponse.json(errorResponse, { status: 504 });
-    }
-
-    if (err instanceof GeminiTranslationError) {
-      console.error("Gemini translation error:", err.message);
-      const errorResponse: TranslationErrorResponse = {
-        success: false,
-        error: {
-          code: "TRANSLATION_FAILED",
-          message: err.message,
-        },
-      };
-      return NextResponse.json(errorResponse, { status: 502 });
-    }
-
-    console.error("Unexpected translate API error:", err);
-    const rawMessage = err instanceof Error ? err.message : "เกิดข้อผิดพลาดที่ไม่ทราบสาเหตุ";
-
-    // Provide friendly messages for common Gemini API errors
-    let userMessage = `ไม่สามารถแปลข้อความได้: ${rawMessage}`;
-    let errorCode = "TRANSLATION_FAILED";
-
-    if (rawMessage.includes("API_KEY_INVALID") || rawMessage.includes("API key not valid")) {
-      userMessage = "API Key ของ Gemini ไม่ถูกต้องหรือไม่มีสิทธิ์ใช้งาน กรุณาตรวจสอบใน .env.local";
-      errorCode = "INVALID_API_KEY";
-    } else if (rawMessage.includes("404") || rawMessage.includes("not found")) {
-      userMessage = "ไม่พบโมเดล Gemini ที่ระบุในระบบ กรุณาตรวจสอบค่า GEMINI_MODEL ใน .env.local";
-      errorCode = "MODEL_NOT_FOUND";
-    }
-
-    const errorResponse: TranslationErrorResponse = {
+    const retryAfterSeconds = classification.retryAfterSeconds;
+    const errorResponse: TranslateRouteErrorBody = {
       success: false,
       error: {
-        code: errorCode,
-        message: userMessage,
+        code: classification.code,
+        message: classification.userMessage,
+        ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
       },
+      ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
     };
-    return NextResponse.json(errorResponse, { status: 502 });
+
+    const headers: Record<string, string> = {};
+    if (retryAfterSeconds !== undefined) {
+      headers["Retry-After"] = String(retryAfterSeconds);
+    }
+
+    return NextResponse.json(errorResponse, {
+      status: classification.httpStatus,
+      ...(Object.keys(headers).length > 0 ? { headers } : {}),
+    });
   }
 }

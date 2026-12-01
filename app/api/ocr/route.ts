@@ -1,12 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
-  GeminiAbortError,
-  GeminiConfigError,
-  GeminiRateLimitError,
-  GeminiTimeoutError,
+  classifyGeminiError,
   extractTextFromImage,
-  isGeminiAbortError,
-  isGeminiRateLimitError,
+  logGeminiError,
+  recordRequestValidationFailure,
 } from "@/lib/gemini";
 
 export const runtime = "nodejs";
@@ -19,6 +16,7 @@ export async function POST(req: NextRequest) {
   try {
     formData = await req.formData();
   } catch {
+    recordRequestValidationFailure("ocr", 400, "invalid_request");
     return NextResponse.json(
       {
         success: false,
@@ -35,6 +33,7 @@ export async function POST(req: NextRequest) {
   const file = formData.get("image");
 
   if (!(file instanceof File)) {
+    recordRequestValidationFailure("ocr", 400, "missing_image");
     return NextResponse.json(
       {
         success: false,
@@ -46,6 +45,7 @@ export async function POST(req: NextRequest) {
   }
 
   if (!ALLOWED_TYPES.includes(file.type)) {
+    recordRequestValidationFailure("ocr", 400, "unsupported_type");
     return NextResponse.json(
       {
         success: false,
@@ -60,6 +60,7 @@ export async function POST(req: NextRequest) {
   }
 
   if (file.size > MAX_FILE_BYTES) {
+    recordRequestValidationFailure("ocr", 400, "file_too_large");
     return NextResponse.json(
       {
         success: false,
@@ -101,12 +102,12 @@ export async function POST(req: NextRequest) {
       text: text.trim(),
     });
   } catch (err) {
-    if (req.signal.aborted || err instanceof GeminiAbortError || isGeminiAbortError(err)) {
+    if (req.signal.aborted) {
       return NextResponse.json(
         {
           success: false,
           error: {
-            code: "ABORTED",
+            code: "REQUEST_ABORTED",
             message: "คำขอถูกยกเลิกแล้ว",
           },
           message: "คำขอถูกยกเลิกแล้ว",
@@ -115,66 +116,36 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (err instanceof GeminiRateLimitError || isGeminiRateLimitError(err)) {
-      const rateLimitMessage =
-        err instanceof GeminiRateLimitError
-          ? err.message
-          : "โควตาการเรียกใช้ Gemini API เต็มชั่วคราว กรุณารอสักครู่แล้วลองใหม่อีกครั้ง";
-      return NextResponse.json(
-        {
-          success: false,
-          error: {
-            code: "QUOTA_EXCEEDED",
-            message: rateLimitMessage,
-          },
-          message: rateLimitMessage,
-        },
-        { status: 429 }
-      );
+    const classification = classifyGeminiError(err);
+
+    if (classification.category !== "ABORTED") {
+      logGeminiError({
+        task: "ocr",
+        classification,
+      });
     }
 
-    if (err instanceof GeminiConfigError) {
-      console.error("Gemini config error:", err.message);
-      return NextResponse.json(
-        {
-          success: false,
-          error: {
-            code: "CONFIG_ERROR",
-            message: "เซิร์ฟเวอร์ยังไม่ได้ตั้งค่า GEMINI_API_KEY ใน .env.local",
-          },
-          message: "เซิร์ฟเวอร์ยังไม่ได้ตั้งค่า GEMINI_API_KEY",
-        },
-        { status: 500 }
-      );
+    const retryAfterSeconds = classification.retryAfterSeconds;
+    const headers: Record<string, string> = {};
+    if (retryAfterSeconds !== undefined) {
+      headers["Retry-After"] = String(retryAfterSeconds);
     }
 
-    if (err instanceof GeminiTimeoutError) {
-      console.error("Gemini OCR timeout error:", err.message);
-      return NextResponse.json(
-        {
-          success: false,
-          error: {
-            code: "TIMEOUT",
-            message: "การอ่านข้อความจากรูปภาพใช้เวลานานเกินกำหนด กรุณาลองใหม่อีกครั้ง",
-          },
-          message: "การเชื่อมต่อไปยังระบบ OCR ใช้เวลานานเกินกำหนด",
-        },
-        { status: 504 }
-      );
-    }
-
-    console.error("OCR API error:", err);
-    const message = err instanceof Error ? err.message : "เกิดข้อผิดพลาดที่ไม่ทราบสาเหตุ";
     return NextResponse.json(
       {
         success: false,
         error: {
-          code: "OCR_FAILED",
-          message: `ไม่สามารถอ่านข้อความจากรูปภาพได้: ${message}`,
+          code: classification.code,
+          message: classification.userMessage,
+          ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
         },
-        message: `ไม่สามารถอ่านข้อความจากรูปภาพได้: ${message}`,
+        message: classification.userMessage,
+        ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
       },
-      { status: 502 }
+      {
+        status: classification.httpStatus,
+        ...(Object.keys(headers).length > 0 ? { headers } : {}),
+      }
     );
   }
 }

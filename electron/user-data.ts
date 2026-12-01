@@ -12,6 +12,7 @@ export interface UserDataEnvInput {
   portableExecutableDir?: string;
   portableExecutableFile?: string;
   explicitUserDataDir?: string;
+  smokeProfileDir?: string;
   isSmokeTest?: boolean;
 }
 
@@ -23,6 +24,7 @@ export interface ResolvedUserDataConfig {
   isPreview: boolean;
   isSmokeTest: boolean;
   isTemporarySmokeProfile: boolean;
+  managedExternallyByLauncher: boolean;
   usedExplicitOverride: boolean;
   reservedDirs: {
     production: string;
@@ -65,6 +67,82 @@ function isSameOrSubPath(candidate: string, base: string): boolean {
   const normBase = normalizeComparisonPath(base);
   const sep = process.platform === "win32" ? "\\" : path.sep;
   return normCandidate === normBase || normCandidate.startsWith(normBase + sep);
+}
+
+const SMOKE_PROFILE_BASENAME_RE = /^kotoba-smoke-[a-z0-9_-]+$/i;
+const RESERVED_PROFILE_BASENAMES = new Set([
+  "kotoba",
+  "kotoba-dev",
+  "kotoba-preview",
+  "kotoba-data",
+  "kotoba-japanese-english-translator",
+]);
+
+function resolveCanonicalPath(p: string): string {
+  const resolved = path.resolve(p);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+/**
+ * Validates that a candidate directory is strictly a direct, non-symlink temporary
+ * smoke-profile directory under `tempDir` and never overlaps any real Kotoba userData profile.
+ */
+export function isSafeTemporarySmokeProfilePath(
+  candidateDir: string,
+  tempDir: string,
+  reservedDirs: ResolvedUserDataConfig["reservedDirs"]
+): boolean {
+  if (!candidateDir || !candidateDir.trim() || !tempDir || !tempDir.trim()) {
+    return false;
+  }
+
+  const resolvedCandidate = path.resolve(candidateDir.trim());
+  try {
+    if (fs.existsSync(resolvedCandidate) && fs.lstatSync(resolvedCandidate).isSymbolicLink()) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+
+  const canonicalCandidate = resolveCanonicalPath(resolvedCandidate);
+  const canonicalTemp = resolveCanonicalPath(tempDir.trim());
+  const normCandidate = normalizeComparisonPath(canonicalCandidate);
+  const normTemp = normalizeComparisonPath(canonicalTemp);
+  const normParent = normalizeComparisonPath(path.dirname(canonicalCandidate));
+
+  if (normCandidate === normTemp || normParent !== normTemp) {
+    return false;
+  }
+
+  const baseName = path.basename(canonicalCandidate);
+  if (!SMOKE_PROFILE_BASENAME_RE.test(baseName)) {
+    return false;
+  }
+  if (RESERVED_PROFILE_BASENAMES.has(baseName.toLowerCase())) {
+    return false;
+  }
+
+  const reservedList = [
+    reservedDirs.production,
+    reservedDirs.development,
+    reservedDirs.preview,
+    reservedDirs.legacyAmbiguous,
+  ];
+  for (const reserved of reservedList) {
+    if (
+      isSameOrSubPath(canonicalCandidate, reserved) ||
+      isSameOrSubPath(reserved, canonicalCandidate)
+    ) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 export function isWritableDirectory(dir: string): boolean {
@@ -141,6 +219,7 @@ export function resolveUserDataConfig(input: UserDataEnvInput): ResolvedUserData
       isPreview,
       isSmokeTest,
       isTemporarySmokeProfile: false,
+      managedExternallyByLauncher: false,
       usedExplicitOverride: true,
       reservedDirs,
     };
@@ -148,6 +227,27 @@ export function resolveUserDataConfig(input: UserDataEnvInput): ResolvedUserData
 
   // 2. Smoke-test isolation (never touch real user or developer profiles)
   if (isSmokeTest) {
+    if (input.smokeProfileDir && input.smokeProfileDir.trim()) {
+      const providedSmokeDir = path.resolve(input.smokeProfileDir.trim());
+      if (!isSafeTemporarySmokeProfilePath(providedSmokeDir, tempDir, reservedDirs)) {
+        throw new ProfileConflictError(
+          `Refusing unsafe smoke profile directory (${providedSmokeDir}); must be a direct kotoba-smoke-* child of temporary directory (${tempDir}).`
+        );
+      }
+      return {
+        mode,
+        userDataDir: providedSmokeDir,
+        isPortable,
+        isDev,
+        isPreview,
+        isSmokeTest: true,
+        isTemporarySmokeProfile: true,
+        managedExternallyByLauncher: true,
+        usedExplicitOverride: false,
+        reservedDirs,
+      };
+    }
+
     const smokeDir = fs.mkdtempSync(path.join(tempDir, `kotoba-smoke-${mode}-`));
     return {
       mode,
@@ -157,6 +257,7 @@ export function resolveUserDataConfig(input: UserDataEnvInput): ResolvedUserData
       isPreview,
       isSmokeTest: true,
       isTemporarySmokeProfile: true,
+      managedExternallyByLauncher: false,
       usedExplicitOverride: false,
       reservedDirs,
     };
@@ -187,6 +288,7 @@ export function resolveUserDataConfig(input: UserDataEnvInput): ResolvedUserData
       isPreview: false,
       isSmokeTest: false,
       isTemporarySmokeProfile: false,
+      managedExternallyByLauncher: false,
       usedExplicitOverride: false,
       reservedDirs,
     };
@@ -208,6 +310,7 @@ export function resolveUserDataConfig(input: UserDataEnvInput): ResolvedUserData
     isPreview,
     isSmokeTest: false,
     isTemporarySmokeProfile: false,
+    managedExternallyByLauncher: false,
     usedExplicitOverride: false,
     reservedDirs,
   };

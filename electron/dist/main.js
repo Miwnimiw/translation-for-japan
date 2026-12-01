@@ -38,6 +38,7 @@ const path = __importStar(require("path"));
 const http = __importStar(require("http"));
 const net = __importStar(require("net"));
 const fs = __importStar(require("fs"));
+const os = __importStar(require("os"));
 const user_data_1 = require("./user-data");
 // ─── Environment & Isolated User Data Profile ────────────────────────────────
 // Modes:
@@ -66,6 +67,7 @@ try {
         portableExecutableDir: process.env.PORTABLE_EXECUTABLE_DIR,
         portableExecutableFile: process.env.PORTABLE_EXECUTABLE_FILE,
         explicitUserDataDir: process.env.KOTOBA_USER_DATA_DIR,
+        smokeProfileDir: process.env.KOTOBA_SMOKE_PROFILE_DIR,
         isSmokeTest: IS_SMOKE_TEST,
     });
     if (!(0, user_data_1.isWritableDirectory)(USER_DATA_CONFIG.userDataDir)) {
@@ -410,6 +412,7 @@ async function bootApp() {
             if (process.argv.includes("--smoke-test") || process.env.KOTOBA_SMOKE_TEST === "1") {
                 console.error("[Kotoba SmokeTest StartupFailure]", serverLogTail.slice(-15).join("\n"));
                 await stopNextServer();
+                cleanupSmokeProfile();
                 electron_1.app.exit(1);
                 return;
             }
@@ -727,13 +730,30 @@ function setupIPC() {
 }
 // ─── App Quit ─────────────────────────────────────────────────────────────────
 function cleanupSmokeProfile() {
-    if (USER_DATA_CONFIG.isTemporarySmokeProfile && fs.existsSync(USER_DATA)) {
-        try {
-            fs.rmSync(USER_DATA, { recursive: true, force: true });
-        }
-        catch {
-            /* ignore locked files during shutdown */
-        }
+    if (!USER_DATA_CONFIG.isTemporarySmokeProfile)
+        return;
+    // When launched via scripts/launch-electron-sanitized.cjs, the parent launcher
+    // performs authoritative post-exit cleanup after all Windows file handles close.
+    if (USER_DATA_CONFIG.managedExternallyByLauncher)
+        return;
+    if (!fs.existsSync(USER_DATA))
+        return;
+    if (!(0, user_data_1.isSafeTemporarySmokeProfilePath)(USER_DATA, os.tmpdir(), USER_DATA_CONFIG.reservedDirs)) {
+        console.error(`[Kotoba] Refusing unsafe smoke profile cleanup path: ${USER_DATA}`);
+        return;
+    }
+    try {
+        fs.rmSync(USER_DATA, {
+            recursive: true,
+            force: true,
+            maxRetries: 5,
+            retryDelay: 150,
+        });
+    }
+    catch (err) {
+        const code = err && typeof err === "object" && "code" in err ? String(err.code) : "UNKNOWN";
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn(`[Kotoba] Smoke profile cleanup could not remove ${USER_DATA} during in-process shutdown (${code}: ${msg}). Use scripts/launch-electron-sanitized.cjs for post-exit Windows cleanup.`);
     }
 }
 function quitApp() {

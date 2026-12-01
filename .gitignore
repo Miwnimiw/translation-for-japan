@@ -25,3 +25,16 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# scratch artifacts, key material, logs, and desktop profile data
+/scratch/
+gemini-key.bin
+*.log
+Kotoba-Data/
+Kotoba-Dev/
+Kotoba-Preview/
+Local Storage/
+IndexedDB/
+profile-meta.json
+migration.json
+smoke-test.json

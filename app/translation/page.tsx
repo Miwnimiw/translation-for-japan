@@ -317,6 +317,17 @@ export default function TranslationPage() {
     runTranslate(target, "English");
   }
 
+  function handleTextareaKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    // Allow Japanese/CJK IME Enter key to confirm conversion without triggering translation.
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      if (loading || !text.trim()) return;
+      const target = getSelectedOrFullText();
+      runTranslate(target, language);
+    }
+  }
+
   function upgradeMatchingSavedTextWithDeepAnalysis(
     targetText: string,
     effectiveLanguage: LangChoice,
@@ -662,7 +673,8 @@ export default function TranslationPage() {
           ref={textareaRef}
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="พิมพ์หรือวางข้อความภาษาญี่ปุ่น/อังกฤษที่นี่... (สามารถเลือกข้อความบางส่วนเพื่อแปลเฉพาะส่วนที่เลือกได้)"
+          onKeyDown={handleTextareaKeyDown}
+          placeholder="พิมพ์หรือวางข้อความภาษาญี่ปุ่น/อังกฤษที่นี่... (Enter เพื่อแปล, Shift+Enter ขึ้นบรรทัดใหม่)"
           rows={5}
           className="focus-ring w-full resize-y bg-transparent px-4 py-3 text-[15px] text-ink dark:text-ink-dark placeholder:text-ink-soft/50 dark:placeholder:text-ink-dark/30 rounded-t-lg"
         />

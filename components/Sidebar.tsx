@@ -8,7 +8,6 @@ import {
   ScanText,
   BookMarked,
   Layers,
-  Settings,
 } from "lucide-react";
 
 const NAV_ITEMS = [
@@ -17,7 +16,6 @@ const NAV_ITEMS = [
   { href: "/ocr", label: "Text Extractor", icon: ScanText },
   { href: "/saved", label: "Saved Text", icon: BookMarked },
   { href: "/flashcards", label: "Flashcards", icon: Layers },
-  { href: "/settings", label: "Settings", icon: Settings },
 ];
 
 export default function Sidebar() {
@@ -26,7 +24,7 @@ export default function Sidebar() {
   return (
     <>
       {/* Desktop rail */}
-      <aside className="hidden md:flex md:fixed md:inset-y-0 md:left-0 md:w-64 md:flex-col border-r border-line dark:border-line-dark bg-paper dark:bg-paper-dark">
+      <aside className="kotoba-sidebar-surface hidden md:flex md:fixed md:inset-y-0 md:left-0 md:w-64 md:flex-col border-r border-line dark:border-line-dark bg-paper dark:bg-paper-dark">
         <div className="px-6 pt-7 pb-6">
           <div className="flex items-baseline gap-2">
             <span className="font-display text-2xl text-ai-700 dark:text-ai-300">言葉</span>
@@ -63,7 +61,7 @@ export default function Sidebar() {
       </aside>
 
       {/* Mobile bottom bar */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-paper dark:bg-paper-dark border-t border-line dark:border-line-dark flex justify-around py-1.5">
+      <nav className="kotoba-sidebar-surface md:hidden fixed bottom-0 inset-x-0 z-40 bg-paper dark:bg-paper-dark border-t border-line dark:border-line-dark flex justify-around py-1.5">
         {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
           const active = pathname === href;
           return (

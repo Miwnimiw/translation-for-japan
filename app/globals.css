@@ -4,27 +4,61 @@
 
 :root {
   color-scheme: light;
+  --kotoba-accent: #2B4570;
+  --kotoba-accent-hover: #1F3353;
+  --kotoba-accent-foreground: #FFFFFF;
+  --kotoba-ai-50: 238 242 248;
+  --kotoba-ai-100: 215 224 238;
+  --kotoba-ai-200: 179 197 222;
+  --kotoba-ai-300: 126 151 189;
+  --kotoba-ai-500: 60 90 138;
+  --kotoba-ai-600: 43 69 112;
+  --kotoba-ai-700: 31 51 83;
+  --kotoba-background: #FAFAF9;
+  --kotoba-surface: #FAFAF9;
+  --kotoba-sidebar-surface: #FAFAF9;
+  --kotoba-popover-surface: #FAFAF9;
+  --kotoba-transparency: 0;
+  --kotoba-overlay-opacity: 0;
 }
+
 .dark {
   color-scheme: dark;
+  --kotoba-background: #15161A;
+  --kotoba-surface: #15161A;
+  --kotoba-sidebar-surface: #15161A;
+  --kotoba-popover-surface: #15161A;
 }
 
 body {
-  background-color: #FAFAF9;
+  background-color: var(--kotoba-background);
   color: #1C1D21;
 }
+
 .dark body {
-  background-color: #15161A;
+  background-color: var(--kotoba-background);
   color: #E7E7EA;
 }
 
-::selection {
-  background-color: #D7E0EE;
-  color: #1F3353;
+/* Let fixed GlobalWallpaperLayer render behind the entire application when active */
+html[data-wallpaper="image"] body,
+html[data-wallpaper="solid"] body {
+  background-color: transparent;
 }
+
+::selection {
+  background-color: rgb(var(--kotoba-ai-100));
+  color: rgb(var(--kotoba-ai-700));
+}
+
 .dark ::selection {
-  background-color: #2B4570;
-  color: #EEF2F8;
+  background-color: rgb(var(--kotoba-ai-600));
+  color: var(--kotoba-accent-foreground);
+}
+
+/* Preserve readable foreground text on primary accent buttons for bright custom accents */
+.bg-ai-600.text-white {
+  color: var(--kotoba-accent-foreground);
 }
 
 /* thin, quiet scrollbars */
@@ -40,8 +74,71 @@ body {
   outline: none;
 }
 .focus-ring:focus-visible {
-  outline: 2px solid #3C5A8A;
+  outline: 2px solid rgb(var(--kotoba-ai-500));
   outline-offset: 2px;
+}
+
+/* ─── Selective Personalization Surfaces (Wallpaper & Transparency) ────────── */
+
+/* Sidebar translucency when wallpaper or transparency effects are enabled */
+html[data-wallpaper="image"] .kotoba-sidebar-surface,
+html[data-transparency="on"] .kotoba-sidebar-surface {
+  background-color: var(--kotoba-sidebar-surface);
+}
+
+html[data-transparency="on"] .kotoba-sidebar-surface {
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+/* Floating Settings popup & backdrop transparency control */
+.kotoba-popover-surface {
+  background-color: var(--kotoba-popover-surface);
+}
+
+html[data-transparency="on"] .kotoba-popover-surface {
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+html[data-transparency="off"] .kotoba-sidebar-surface,
+html[data-transparency="off"] .kotoba-popover-surface,
+html[data-transparency="off"] .kotoba-popover-backdrop,
+html[data-transparency="off"] .kotoba-trigger-surface {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* Cards & inputs inside main content remain translucent and readable over wallpapers */
+html[data-wallpaper="image"] main .bg-paper,
+html[data-wallpaper="image"] main .border.rounded-lg,
+html[data-wallpaper="image"] main .border.rounded-xl {
+  background-color: var(--kotoba-surface);
+}
+
+html[data-wallpaper="image"][data-transparency="on"] main .bg-paper,
+html[data-wallpaper="image"][data-transparency="on"] main .border.rounded-lg,
+html[data-wallpaper="image"][data-transparency="on"] main .border.rounded-xl {
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+/* Keep bare page headers readable over darkened wallpaper / dark solid backgrounds */
+html[data-wallpaper="image"][data-wallpaper-dark-surface="true"] main > div > header h1,
+html[data-wallpaper="solid"][data-wallpaper-dark-surface="true"] main > div > header h1 {
+  color: #FAFAF9;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.48);
+}
+
+html[data-wallpaper="image"][data-wallpaper-dark-surface="true"] main > div > header p,
+html[data-wallpaper="solid"][data-wallpaper-dark-surface="true"] main > div > header p {
+  color: rgba(245, 245, 247, 0.84);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
+html:not(.dark)[data-wallpaper="image"][data-wallpaper-dark-surface="false"] main > div > header h1,
+html:not(.dark)[data-wallpaper="image"][data-wallpaper-dark-surface="false"] main > div > header p {
+  text-shadow: 0 1px 4px rgba(255, 255, 255, 0.78);
 }
 
 @keyframes flip-in {

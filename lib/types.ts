@@ -84,7 +84,9 @@ export interface FlashcardEntry {
   reviewStatus: ReviewStatus;
 }
 
+export type ThemeMode = "light" | "dark" | "system";
+
 export interface AppSettings {
   defaultLanguage: SourceLanguage;
-  theme: "light" | "dark";
+  theme: ThemeMode;
 }

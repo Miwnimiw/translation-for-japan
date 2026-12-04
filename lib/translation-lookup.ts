@@ -33,7 +33,7 @@ function isLanguageMatch(
 /**
  * Resolves local translation hits in deterministic order:
  * 1. Saved Text library (only when task === "translation" and context is empty).
- * 2. Persistent translation cache via injected `getCached(params)` (probing auto -> Japanese -> English when sourceLanguage === "auto").
+ * 2. Persistent translation cache via injected `getCached(params)` (probing Japanese -> English -> auto when sourceLanguage === "auto").
  * 3. Returns null when neither local source matches.
  */
 export function resolveLocalTranslationLookup(
@@ -69,10 +69,10 @@ export function resolveLocalTranslationLookup(
     }
   }
 
-  // 2. Translation cache lookup (with full params including context; probe resolved languages for "auto")
+  // 2. Translation cache lookup (with full params including context; probe resolved languages first, "auto" last)
   const candidateLanguages: Array<TranslationCacheKeyParams["sourceLanguage"]> =
     params.sourceLanguage === "auto"
-      ? ["auto", "Japanese", "English"]
+      ? ["Japanese", "English", "auto"]
       : [params.sourceLanguage];
 
   for (const candidateLang of candidateLanguages) {

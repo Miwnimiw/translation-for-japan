@@ -334,14 +334,19 @@ export default function TranslationPage() {
         throw new Error("ข้อมูลคำแปลจากเซิร์ฟเวอร์ไม่ถูกต้อง");
       }
 
-      // Race-safe cache write using params captured before the request.
-      setCachedTranslation(requestParams, parsedData.data);
+      // Race-safe cache write using params captured before the request,
+      // resolving "auto" to the detected language so auto & explicit lookups share one key.
+      const cacheWriteParams: TranslationCacheKeyParams =
+        requestParams.sourceLanguage === "auto"
+          ? { ...requestParams, sourceLanguage: parsedData.data.sourceLanguage }
+          : requestParams;
+      setCachedTranslation(cacheWriteParams, parsedData.data);
 
       if (!isMountedRef.current || requestId !== translateRequestIdRef.current) {
         return;
       }
 
-      lastTranslateParamsRef.current = requestParams;
+      lastTranslateParamsRef.current = cacheWriteParams;
       setTranslation(parsedData.data);
       setTranslationSource(null);
       setVocabResult(null);
@@ -534,8 +539,13 @@ export default function TranslationPage() {
         reading: parsedVocab.data.reading ?? null,
       } as TranslationResult;
       if (parsedData.success) {
-        // Race-safe cache write using params captured before the request.
-        setCachedTranslation(vocabParams, {
+        // Race-safe cache write using params captured before the request,
+        // resolving "auto" to the detected language.
+        const vocabCacheWriteParams: TranslationCacheKeyParams =
+          vocabParams.sourceLanguage === "auto"
+            ? { ...vocabParams, sourceLanguage: parsedVocab.data.sourceLanguage }
+            : vocabParams;
+        setCachedTranslation(vocabCacheWriteParams, {
           ...parsedData.data,
           vocabularyDetails: parsedVocab.data,
         });

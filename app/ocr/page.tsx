@@ -178,6 +178,12 @@ export default function OcrPage() {
       ocrAbortControllerRef.current.abort();
       ocrAbortControllerRef.current = null;
     }
+    if (activeElectronJobIdRef.current) {
+      activeElectronJobIdRef.current = null;
+      if (typeof window !== "undefined" && window.electronAPI?.cancelOcrJob) {
+        void window.electronAPI.cancelOcrJob();
+      }
+    }
     const requestId = ++ocrRequestIdRef.current;
     const controller = new AbortController();
     ocrAbortControllerRef.current = controller;
@@ -319,6 +325,31 @@ export default function OcrPage() {
     }
   }, [isCapturingScreen, isOcrLoading, releaseCanvasResource, screenCanvas]);
 
+  const resetDirectTranslationState = useCallback(() => {
+    directTranslateRequestIdRef.current += 1;
+    if (directTranslateAbortControllerRef.current) {
+      directTranslateAbortControllerRef.current.abort();
+      directTranslateAbortControllerRef.current = null;
+    }
+    if (savedTextTimerRef.current) {
+      clearTimeout(savedTextTimerRef.current);
+      savedTextTimerRef.current = null;
+    }
+    if (savedCardTimerRef.current) {
+      clearTimeout(savedCardTimerRef.current);
+      savedCardTimerRef.current = null;
+    }
+    lastDirectTranslateParamsRef.current = null;
+    setTranslating(false);
+    setTranslateError(null);
+    setTranslationData(null);
+    setTranslationSource(null);
+    setVocabResult(null);
+    setPendingDupCard(null);
+    setSavedTextFeedback(null);
+    setSavedCard(false);
+  }, []);
+
   // -------------------------------------------------------------
   // 1b. Electron IPC: attach to main-owned OcrJob (Phase 2)
   //     Main process starts OCR immediately in parallel with window focus/navigation.
@@ -333,6 +364,12 @@ export default function OcrPage() {
       if (!job || !isMountedRef.current) return;
 
       if (job.status === "running") {
+        // Supersede any in-flight browser/upload OCR request so it cannot overwrite this Electron job.
+        ocrRequestIdRef.current += 1;
+        if (ocrAbortControllerRef.current) {
+          ocrAbortControllerRef.current.abort();
+          ocrAbortControllerRef.current = null;
+        }
         if (!attachedElectronOcrJobIds.has(job.id)) {
           trackJobId(attachedElectronOcrJobIds, job.id);
           api.notifyOcrPerf?.("renderer_attached");
@@ -368,7 +405,14 @@ export default function OcrPage() {
           setOcrError("ไม่พบข้อความที่อ่านได้ในพื้นที่ที่เลือก กรุณาลองเลือกพื้นที่ใหม่");
           return;
         }
+        // Supersede any in-flight browser/upload OCR request before applying Electron OCR text.
+        ocrRequestIdRef.current += 1;
+        if (ocrAbortControllerRef.current) {
+          ocrAbortControllerRef.current.abort();
+          ocrAbortControllerRef.current = null;
+        }
         setOcrError(null);
+        resetDirectTranslationState();
         setText(extracted);
         setModalText(extracted);
         setLastElectronJobMeta({
@@ -418,7 +462,7 @@ export default function OcrPage() {
       offJobUpdate();
       offError();
     };
-  }, []);
+  }, [resetDirectTranslationState]);
 
   // -------------------------------------------------------------
   // 2. Keyboard Shortcut Listener (Ctrl + Shift + E)
@@ -478,6 +522,7 @@ export default function OcrPage() {
             fromCache: true,
             cacheMatchType: cached.matchType,
           });
+          resetDirectTranslationState();
           setText(cached.text);
           setModalText(cached.text);
           return;
@@ -525,6 +570,7 @@ export default function OcrPage() {
       }
       // Update textarea and open result modal
       setLastElectronJobMeta(null);
+      resetDirectTranslationState();
       setText(extracted);
       setModalText(extracted);
     } catch (err) {
@@ -649,6 +695,7 @@ export default function OcrPage() {
             fromCache: true,
             cacheMatchType: cached.matchType,
           });
+          resetDirectTranslationState();
           setText(cached.text);
           setModalText(cached.text);
           clearUploadedImage();
@@ -680,6 +727,7 @@ export default function OcrPage() {
         saveCachedBrowserOcr(fingerprint, extracted);
       }
       setLastElectronJobMeta(null);
+      resetDirectTranslationState();
       setText(extracted);
       setModalText(extracted);
       clearUploadedImage();
@@ -730,8 +778,6 @@ export default function OcrPage() {
       directTranslateAbortControllerRef.current = null;
     }
     const requestId = ++directTranslateRequestIdRef.current;
-    const controller = new AbortController();
-    directTranslateAbortControllerRef.current = controller;
 
     const requestParams: TranslationCacheKeyParams = options?.capturedParams ?? {
       text: trimmed,
@@ -766,6 +812,8 @@ export default function OcrPage() {
       setTranslationSource(null);
     }
 
+    const controller = new AbortController();
+    directTranslateAbortControllerRef.current = controller;
     setTranslating(true);
 
     try {
@@ -799,14 +847,19 @@ export default function OcrPage() {
         throw new Error("ข้อมูลคำแปลจากเซิร์ฟเวอร์ไม่ถูกต้อง");
       }
 
-      // Race-safe cache write using params captured before the request.
-      setCachedTranslation(requestParams, parsedData.data);
+      // Race-safe cache write using params captured before the request,
+      // resolving "auto" to the detected language so auto & explicit lookups share one key.
+      const cacheWriteParams: TranslationCacheKeyParams =
+        requestParams.sourceLanguage === "auto"
+          ? { ...requestParams, sourceLanguage: parsedData.data.sourceLanguage }
+          : requestParams;
+      setCachedTranslation(cacheWriteParams, parsedData.data);
 
       if (!isMountedRef.current || requestId !== directTranslateRequestIdRef.current) {
         return;
       }
 
-      lastDirectTranslateParamsRef.current = requestParams;
+      lastDirectTranslateParamsRef.current = cacheWriteParams;
       setTranslationData(parsedData.data);
       setTranslationSource(null);
     } catch (err) {
@@ -1315,19 +1368,14 @@ export default function OcrPage() {
 
           <button
             onClick={() => {
+              resetDirectTranslationState();
               setText("");
-              setTranslationData(null);
-              setTranslationSource(null);
-              lastDirectTranslateParamsRef.current = null;
-              setVocabResult(null);
-              setPendingDupCard(null);
-              setSavedTextFeedback(null);
               setLastElectronJobMeta(null);
               if (typeof window !== "undefined" && window.electronAPI?.clearRetainedOcrCrop) {
                 void window.electronAPI.clearRetainedOcrCrop();
               }
             }}
-            disabled={!text}
+            disabled={!text && !translationData && !translating}
             className="kotoba-btn focus-ring text-xs text-ink-soft dark:text-ink-dark/60 hover:text-vermilion px-2.5 py-2 rounded-lg disabled:opacity-40"
           >
             Clear

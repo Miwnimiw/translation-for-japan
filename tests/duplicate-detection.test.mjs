@@ -884,7 +884,7 @@ test("resolveLocalTranslationLookup: context present skips Saved Text and querie
   assert.equal(missWithCtx, null);
 });
 
-test("resolveLocalTranslationLookup: sourceLanguage 'auto' probes auto -> Japanese -> English in order", () => {
+test("resolveLocalTranslationLookup: sourceLanguage 'auto' probes Japanese -> English -> auto (resolved languages before legacy 'auto')", () => {
   const probedLanguages = [];
   const englishParams = {
     text: "Good morning",
@@ -911,9 +911,64 @@ test("resolveLocalTranslationLookup: sourceLanguage 'auto' probes auto -> Japane
     },
   });
 
-  assert.deepEqual(probedLanguages, ["auto", "Japanese", "English"]);
+  assert.deepEqual(probedLanguages, ["Japanese", "English"]);
   assert.equal(hit?.source, "cache");
   assert.equal(hit?.data.translatedText, "อรุณสวัสดิ์");
+
+  // Full miss probes all three in exact order: Japanese -> English -> auto
+  const missProbes = [];
+  const miss = pureLookup.resolveLocalTranslationLookup({
+    params: {
+      text: "Unknown phrase",
+      sourceLanguage: "auto",
+      targetLanguage: "Thai",
+      task: "translation",
+      context: [],
+    },
+    savedTexts: [],
+    getCached: (p) => {
+      missProbes.push(p.sourceLanguage);
+      return null;
+    },
+  });
+  assert.equal(miss, null);
+  assert.deepEqual(missProbes, ["Japanese", "English", "auto"]);
+
+  // When both a newer resolved-language entry AND an older legacy 'auto' entry exist,
+  // the resolved-language entry MUST win over the older 'auto' entry.
+  const jpParams = {
+    text: "こんにちは",
+    sourceLanguage: "Japanese",
+    targetLanguage: "Thai",
+    task: "translation",
+    context: [],
+  };
+  const legacyAutoParams = {
+    ...jpParams,
+    sourceLanguage: "auto",
+  };
+  const cacheMap = new Map([
+    [pureCache.buildTranslationCacheKey(legacyAutoParams), makeCacheEntry(legacyAutoParams, "สวัสดี (แคชเก่า auto)")],
+    [pureCache.buildTranslationCacheKey(jpParams), makeCacheEntry(jpParams, "สวัสดี (แคชใหม่ Japanese)")],
+  ]);
+
+  const resolvedWins = pureLookup.resolveLocalTranslationLookup({
+    params: legacyAutoParams,
+    savedTexts: [],
+    getCached: (p) => cacheMap.get(pureCache.buildTranslationCacheKey(p)) ?? null,
+  });
+  assert.equal(resolvedWins?.source, "cache");
+  assert.equal(resolvedWins?.data.translatedText, "สวัสดี (แคชใหม่ Japanese)");
+
+  // Fallback to legacy 'auto' entry still works when no resolved-language entry exists.
+  cacheMap.delete(pureCache.buildTranslationCacheKey(jpParams));
+  const legacyFallback = pureLookup.resolveLocalTranslationLookup({
+    params: legacyAutoParams,
+    savedTexts: [],
+    getCached: (p) => cacheMap.get(pureCache.buildTranslationCacheKey(p)) ?? null,
+  });
+  assert.equal(legacyFallback?.source, "cache");
+  assert.equal(legacyFallback?.data.translatedText, "สวัสดี (แคชเก่า auto)");
 });
 
 test("resolveLocalTranslationLookup: kana pairs (きよう / きょう) never match each other", () => {

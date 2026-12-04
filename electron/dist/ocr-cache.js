@@ -33,20 +33,39 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.OCR_CACHE_TTL_MS = exports.OCR_CACHE_MAX_ENTRIES = exports.OCR_CACHE_VERSION = void 0;
+exports.OCR_CACHE_MAX_TEXT_LENGTH = exports.OCR_CACHE_TTL_MS = exports.OCR_CACHE_MAX_ENTRIES = exports.OCR_CACHE_VERSION = void 0;
 exports.createPersistentOcrCache = createPersistentOcrCache;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 const image_hash_1 = require("./image-hash");
-exports.OCR_CACHE_VERSION = 1;
+/**
+ * Schema v2:
+ * - Exact SHA-256 matching only (`PERCEPTUAL_MATCHING_ENABLED === false`, see Stage 2 measurements:
+ *   64-bit dHash had 4,116 false matches <= 3 bits across 11,352 different-sentence Japanese pairs;
+ *   256-bit dHash and 48x16 MAD also overlapped same-sentence perturbations).
+ * - Composite cache key includes: sha256 + engine + language + route + modelVersion (+ dimension guard).
+ * - Legacy v1 entries are silently dropped on read (no migration).
+ */
+exports.OCR_CACHE_VERSION = 2;
 exports.OCR_CACHE_MAX_ENTRIES = 200;
 exports.OCR_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+exports.OCR_CACHE_MAX_TEXT_LENGTH = 4000;
+function normalizeKeyPart(value) {
+    return typeof value === "string" ? value.trim() : "";
+}
+function isSameCompositeKey(a, b) {
+    return (a.sha256 === b.sha256 &&
+        a.engine === b.engine &&
+        a.language === b.language &&
+        a.route === b.route &&
+        a.modelVersion === b.modelVersion);
+}
 function isValidEntry(raw) {
     if (typeof raw !== "object" || raw === null)
         return false;
     const e = raw;
     return (typeof e.sha256 === "string" &&
-        typeof e.dHash === "string" &&
+        e.sha256.trim().length > 0 &&
         typeof e.width === "number" &&
         Number.isFinite(e.width) &&
         e.width > 0 &&
@@ -55,7 +74,13 @@ function isValidEntry(raw) {
         e.height > 0 &&
         typeof e.text === "string" &&
         e.text.trim().length > 0 &&
+        e.text.trim().length <= exports.OCR_CACHE_MAX_TEXT_LENGTH &&
         (e.engine === "windows" || e.engine === "gemini") &&
+        typeof e.language === "string" &&
+        e.language.trim().length > 0 &&
+        (e.route === "normal" || e.route === "vertical") &&
+        typeof e.modelVersion === "string" &&
+        e.modelVersion.trim().length > 0 &&
         typeof e.createdAt === "number" &&
         Number.isFinite(e.createdAt) &&
         typeof e.lastHitAt === "number" &&
@@ -65,43 +90,83 @@ function createPersistentOcrCache(options) {
     const filePath = options?.filePath;
     const maxEntries = options?.maxEntries ?? exports.OCR_CACHE_MAX_ENTRIES;
     const ttlMs = options?.ttlMs ?? exports.OCR_CACHE_TTL_MS;
-    const maxHammingDistance = options?.maxHammingDistance ?? image_hash_1.DEFAULT_MAX_HAMMING_DISTANCE;
+    const maxTextLength = options?.maxTextLength ?? exports.OCR_CACHE_MAX_TEXT_LENGTH;
     const now = options?.now ?? (() => Date.now());
     let entries = [];
+    let writeSeq = 0;
+    let isPersisting = false;
+    let persistPending = false;
     function pruneExpired() {
         const cutoff = now() - ttlMs;
         const before = entries.length;
         entries = entries.filter((e) => e.createdAt >= cutoff);
+        if (entries.length > maxEntries) {
+            entries = entries.slice(0, maxEntries);
+            return true;
+        }
         return entries.length !== before;
     }
-    function persist() {
+    function writeAtomically(payloadJson) {
         if (!filePath)
-            return;
+            return true;
+        const dir = path.dirname(filePath);
+        fs.mkdirSync(dir, { recursive: true });
+        const tmpPath = `${filePath}.${process.pid}.${++writeSeq}.tmp`;
         try {
-            const dir = path.dirname(filePath);
-            fs.mkdirSync(dir, { recursive: true });
-            const payload = {
-                version: exports.OCR_CACHE_VERSION,
-                entries,
-            };
-            const tmpPath = `${filePath}.tmp`;
-            fs.writeFileSync(tmpPath, JSON.stringify(payload), "utf-8");
-            try {
-                fs.renameSync(tmpPath, filePath);
-            }
-            catch {
-                fs.writeFileSync(filePath, JSON.stringify(payload), "utf-8");
-                try {
-                    fs.unlinkSync(tmpPath);
-                }
-                catch {
-                    // ignore cleanup failure
-                }
-            }
+            fs.writeFileSync(tmpPath, payloadJson, "utf-8");
+            fs.renameSync(tmpPath, filePath);
+            return true;
         }
         catch {
-            // Never break OCR flow on disk write errors.
+            try {
+                if (fs.existsSync(tmpPath)) {
+                    fs.unlinkSync(tmpPath);
+                }
+            }
+            catch {
+                // ignore tmp cleanup failure
+            }
+            return false;
         }
+    }
+    // Serializes overlapping writes and uses unique tmp files + atomic rename.
+    function persist() {
+        if (!filePath)
+            return true;
+        if (isPersisting) {
+            persistPending = true;
+            return true;
+        }
+        isPersisting = true;
+        let ok = true;
+        try {
+            do {
+                persistPending = false;
+                const snapshot = {
+                    version: exports.OCR_CACHE_VERSION,
+                    entries: entries.map((e) => ({
+                        sha256: e.sha256,
+                        width: e.width,
+                        height: e.height,
+                        text: e.text,
+                        engine: e.engine,
+                        language: e.language,
+                        route: e.route,
+                        modelVersion: e.modelVersion,
+                        createdAt: e.createdAt,
+                        lastHitAt: e.lastHitAt,
+                    })),
+                };
+                ok = writeAtomically(JSON.stringify(snapshot));
+            } while (persistPending);
+        }
+        catch {
+            ok = false;
+        }
+        finally {
+            isPersisting = false;
+        }
+        return ok;
     }
     function loadFromDisk() {
         if (!filePath)
@@ -111,9 +176,14 @@ function createPersistentOcrCache(options) {
                 return;
             const raw = fs.readFileSync(filePath, "utf-8");
             const parsed = JSON.parse(raw);
-            if (parsed?.version !== exports.OCR_CACHE_VERSION || !Array.isArray(parsed.entries))
+            // Drop legacy v1 or malformed files silently (no migration).
+            if (parsed?.version !== exports.OCR_CACHE_VERSION || !Array.isArray(parsed.entries)) {
+                entries = [];
                 return;
-            entries = parsed.entries.filter(isValidEntry).slice(0, maxEntries);
+            }
+            entries = parsed.entries
+                .filter((item) => isValidEntry(item) && item.text.trim().length <= maxTextLength)
+                .slice(0, maxEntries);
             pruneExpired();
         }
         catch {
@@ -123,81 +193,90 @@ function createPersistentOcrCache(options) {
     loadFromDisk();
     function lookup(query) {
         const pruned = pruneExpired();
-        // 1. Exact SHA-256 match
-        if (query.sha256) {
-            const exactIdx = entries.findIndex((e) => e.sha256 === query.sha256);
-            if (exactIdx >= 0) {
-                const hit = entries[exactIdx];
-                const updated = { ...hit, lastHitAt: now() };
-                entries = [updated, ...entries.filter((_, i) => i !== exactIdx)];
+        const sha256 = normalizeKeyPart(query.sha256 ?? "");
+        const language = normalizeKeyPart(query.language);
+        const modelVersion = normalizeKeyPart(query.modelVersion);
+        if (!sha256 || !language || !modelVersion || query.width <= 0 || query.height <= 0) {
+            if (pruned)
                 persist();
-                return { entry: updated, matchType: "exact", hammingDistance: 0 };
-            }
+            return null;
         }
-        // 2. Perceptual 64-bit dHash match with strict Hamming distance & aspect-ratio guard
-        if (query.dHash && /^[0-9a-f]{16}$/i.test(query.dHash)) {
-            let bestIdx = -1;
-            let bestDist = maxHammingDistance + 1;
-            let bestLastHit = -1;
-            for (let i = 0; i < entries.length; i++) {
-                const candidate = entries[i];
-                if (!(0, image_hash_1.areDimensionsCompatible)(query.width, query.height, candidate.width, candidate.height)) {
-                    continue;
-                }
-                const dist = (0, image_hash_1.hammingDistanceHex64)(query.dHash, candidate.dHash);
-                if (dist <= maxHammingDistance &&
-                    (dist < bestDist || (dist === bestDist && candidate.lastHitAt > bestLastHit))) {
-                    bestIdx = i;
-                    bestDist = dist;
-                    bestLastHit = candidate.lastHitAt;
-                }
-            }
-            if (bestIdx >= 0) {
-                const hit = entries[bestIdx];
-                const updated = { ...hit, lastHitAt: now() };
-                entries = [updated, ...entries.filter((_, i) => i !== bestIdx)];
-                persist();
-                return { entry: updated, matchType: "perceptual", hammingDistance: bestDist };
-            }
+        // Exact SHA-256 + engine + language + route + modelVersion + dimension guard.
+        // Perceptual matching is disabled (`PERCEPTUAL_MATCHING_ENABLED === false`).
+        void image_hash_1.PERCEPTUAL_MATCHING_ENABLED;
+        const exactIdx = entries.findIndex((e) => isSameCompositeKey(e, {
+            sha256,
+            engine: query.engine,
+            language,
+            route: query.route,
+            modelVersion,
+        }) && (0, image_hash_1.areDimensionsCompatible)(query.width, query.height, e.width, e.height));
+        if (exactIdx >= 0) {
+            const hit = entries[exactIdx];
+            const updated = { ...hit, lastHitAt: now() };
+            entries = [updated, ...entries.filter((_, i) => i !== exactIdx)];
+            persist();
+            return { entry: updated, matchType: "exact", hammingDistance: 0 };
         }
         if (pruned)
             persist();
         return null;
     }
-    function store(input) {
-        const trimmed = input.text.trim();
-        if (!trimmed)
-            return;
-        if (input.width <= 0 || input.height <= 0)
-            return;
+    function store(input, storeOptions) {
+        const sha256 = normalizeKeyPart(input.sha256);
+        const language = normalizeKeyPart(input.language);
+        const modelVersion = normalizeKeyPart(input.modelVersion);
+        const trimmed = typeof input.text === "string" ? input.text.trim() : "";
+        if (!sha256 ||
+            !language ||
+            !modelVersion ||
+            !trimmed ||
+            trimmed.length > maxTextLength ||
+            input.width <= 0 ||
+            input.height <= 0 ||
+            (input.engine !== "windows" && input.engine !== "gemini") ||
+            (input.route !== "normal" && input.route !== "vertical")) {
+            return false;
+        }
         pruneExpired();
         const ts = now();
         const nextEntry = {
-            sha256: input.sha256,
-            dHash: input.dHash,
+            sha256,
             width: input.width,
             height: input.height,
             text: trimmed,
             engine: input.engine,
+            language,
+            route: input.route,
+            modelVersion,
             createdAt: ts,
             lastHitAt: ts,
         };
         const deduped = entries.filter((e) => {
-            if (input.sha256 && e.sha256 === input.sha256)
+            if (isSameCompositeKey(e, nextEntry)) {
                 return false;
-            if (input.dHash &&
-                e.dHash === input.dHash &&
-                (0, image_hash_1.areDimensionsCompatible)(input.width, input.height, e.width, e.height)) {
+            }
+            if (storeOptions?.overwriteSameCrop && e.sha256 === sha256 && e.route === input.route) {
                 return false;
             }
             return true;
         });
         entries = [nextEntry, ...deduped].slice(0, maxEntries);
-        persist();
+        return persist();
     }
     function clear() {
         entries = [];
-        persist();
+        if (!filePath)
+            return true;
+        try {
+            if (fs.existsSync(filePath)) {
+                fs.unlinkSync(filePath);
+            }
+            return true;
+        }
+        catch {
+            return persist();
+        }
     }
     return {
         lookup,

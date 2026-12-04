@@ -117,3 +117,39 @@ Note: Current `luminanceVariance` is computed on the **9×8 downscaled grid** (`
 | `reject_border_1px` | REJECT | 1.860 | REJECT (OK) | 0.000% | 0.000% | 0 | 0 |
 
 - **Current 9×8 blank guard failures:** 3 false REJECTs (must-ACCEPT rejected!), 2 false ACCEPTs (must-REJECT accepted).
+
+---
+
+## 5. Post-Hardening Re-Measurement (Stage 3 Verification)
+
+- **Measured At:** 2026-12-04T04:59:48.808Z
+- **Perceptual Matching Enabled:** `false`
+- **Different-sentence false matches (11,352 pairs across 12 groups):** **0** (target: 0)
+- **Same-sentence perturbation hits:** 0/144 (exact: 0, perceptual: 0)
+
+### Post-Hardening Blank Guard Results (Original-Pixel Detector)
+
+| Case ID | Expected | Post Verdict | Match? | Interior `edgeCount` | Interior `devFrac` | `maxGrad` |
+|---|---|---|---|---:|---:|---:|
+| `accept_thin_12px` | ACCEPT | ACCEPT | PASS | 809 | 1.020% | 175 |
+| `accept_thin_14px` | ACCEPT | ACCEPT | PASS | 1264 | 1.537% | 229 |
+| `accept_lightgray_b0` | ACCEPT | ACCEPT | PASS | 1412 | 1.771% | 79 |
+| `accept_lightgray_c8` | ACCEPT | ACCEPT | PASS | 638 | 0.697% | 55 |
+| `accept_single_char_wide` | ACCEPT | ACCEPT | PASS | 253 | 0.190% | 235 |
+| `accept_single_kanji` | ACCEPT | ACCEPT | PASS | 354 | 0.536% | 235 |
+| `accept_subtitle_strip` | ACCEPT | ACCEPT | PASS | 2051 | 3.381% | 225 |
+| `accept_dark_thin_14px` | ACCEPT | ACCEPT | PASS | 1772 | 2.269% | 182 |
+| `accept_aa_small_12px` | ACCEPT | ACCEPT | PASS | 1043 | 1.237% | 210 |
+| `accept_short_corner` | ACCEPT | ACCEPT | PASS | 170 | 0.143% | 225 |
+| `accept_dark_low_contrast` | ACCEPT | ACCEPT | PASS | 490 | 0.527% | 67 |
+| `accept_tiny_kana_punct` | ACCEPT | ACCEPT | PASS | 382 | 0.441% | 223 |
+| `reject_pure_white` | REJECT | REJECT | PASS | 0 | 0.000% | 0 |
+| `reject_pure_black` | REJECT | REJECT | PASS | 0 | 0.000% | 0 |
+| `reject_solid_gray` | REJECT | REJECT | PASS | 0 | 0.000% | 0 |
+| `reject_solid_blue` | REJECT | REJECT | PASS | 0 | 0.000% | 0 |
+| `reject_soft_grad_light` | REJECT | REJECT | PASS | 0 | 0.000% | 1 |
+| `reject_soft_grad_dark` | REJECT | REJECT | PASS | 0 | 4.027% | 1 |
+| `reject_flat_jpeg_q70` | REJECT | REJECT | PASS | 0 | 0.000% | 0 |
+| `reject_border_1px` | REJECT | REJECT | PASS | 0 | 0.000% | 0 |
+
+- **Post-hardening blank guard errors:** **0** false REJECTs, **0** false ACCEPTs.

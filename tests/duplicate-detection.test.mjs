@@ -133,7 +133,8 @@ test("hammingDistanceHex64 & areDimensionsCompatible guard perceptual matches", 
   assert.equal(imageHash.areDimensionsCompatible(120, 600, 600, 120), false);
 });
 
-test("createPersistentOcrCache: exact match, perceptual match (<=3 bits), mismatch rejection, persistence, and TTL", () => {
+test("createPersistentOcrCache: exact SHA-256 match, perceptual disabled, dimension guard, persistence, LRU, and TTL", () => {
+  assert.equal(imageHash.PERCEPTUAL_MATCHING_ENABLED, false);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kotoba-ocrcache-test-"));
   const cacheFile = path.join(tmpDir, "ocr-cache.json");
   let clock = 1_700_000_000_000;
@@ -141,79 +142,87 @@ test("createPersistentOcrCache: exact match, perceptual match (<=3 bits), mismat
   try {
     const cache1 = ocrCacheMod.createPersistentOcrCache({
       filePath: cacheFile,
-      maxEntries: 3,
+      maxEntries: 2,
       ttlMs: 60_000,
       now: () => clock,
     });
 
-    cache1.store({
-      sha256: "sha_exact_1",
-      dHash: "f0f0f0f0f0f0f0f0",
-      width: 600,
-      height: 120,
-      text: "こんにちは世界",
+    const baseKey = {
       engine: "gemini",
-    });
+      language: "Japanese",
+      route: "normal",
+      modelVersion: "gemini-ocr-v3",
+    };
+
+    assert.equal(
+      cache1.store({
+        sha256: "sha_exact_1",
+        width: 600,
+        height: 120,
+        text: "こんにちは世界",
+        ...baseKey,
+      }),
+      true
+    );
 
     const exactHit = cache1.lookup({
       sha256: "sha_exact_1",
-      dHash: "0000000000000000",
       width: 600,
       height: 120,
+      ...baseKey,
     });
     assert.ok(exactHit);
     assert.equal(exactHit.matchType, "exact");
     assert.equal(exactHit.hammingDistance, 0);
     assert.equal(exactHit.entry.text, "こんにちは世界");
 
-    const perceptualHit = cache1.lookup({
+    // Different bytes MUST miss (perceptual matching disabled)
+    const diffBytes = cache1.lookup({
       sha256: "sha_different_bytes",
-      dHash: "f0f0f0f0f0f0f0f3",
-      width: 608,
-      height: 122,
-    });
-    assert.ok(perceptualHit);
-    assert.equal(perceptualHit.matchType, "perceptual");
-    assert.equal(perceptualHit.hammingDistance, 2);
-    assert.equal(perceptualHit.entry.text, "こんにちは世界");
-
-    const tooFar = cache1.lookup({
-      sha256: "sha_other",
-      dHash: "f0f0f0f0f0f0f00f",
       width: 600,
       height: 120,
+      ...baseKey,
     });
-    assert.equal(tooFar, null);
+    assert.equal(diffBytes, null);
 
+    // Incompatible dimensions MUST miss even if sha256 somehow matched
     const wrongAspect = cache1.lookup({
-      sha256: "sha_other_ratio",
-      dHash: "f0f0f0f0f0f0f0f0",
+      sha256: "sha_exact_1",
       width: 300,
       height: 120,
+      ...baseKey,
     });
     assert.equal(wrongAspect, null);
 
+    // LRU cap enforcement (maxEntries = 2)
+    cache1.store({ sha256: "sha_exact_2", width: 600, height: 120, text: "二つ目", ...baseKey });
+    cache1.store({ sha256: "sha_exact_3", width: 600, height: 120, text: "三つ目", ...baseKey });
+    assert.equal(cache1.size(), 2);
+    assert.equal(cache1.lookup({ sha256: "sha_exact_1", width: 600, height: 120, ...baseKey }), null);
+
+    // Reload from disk preserves entries
     const cache2 = ocrCacheMod.createPersistentOcrCache({
       filePath: cacheFile,
-      maxEntries: 3,
+      maxEntries: 2,
       ttlMs: 60_000,
       now: () => clock,
     });
-    assert.equal(cache2.size(), 1);
+    assert.equal(cache2.size(), 2);
     const reloadedHit = cache2.lookup({
-      sha256: "sha_exact_1",
-      dHash: "f0f0f0f0f0f0f0f0",
+      sha256: "sha_exact_3",
       width: 600,
       height: 120,
+      ...baseKey,
     });
-    assert.equal(reloadedHit?.entry.text, "こんにちは世界");
+    assert.equal(reloadedHit?.entry.text, "三つ目");
 
+    // TTL expiration enforced on read
     clock += 61_000;
     const expired = cache2.lookup({
-      sha256: "sha_exact_1",
-      dHash: "f0f0f0f0f0f0f0f0",
+      sha256: "sha_exact_3",
       width: 600,
       height: 120,
+      ...baseKey,
     });
     assert.equal(expired, null);
     assert.equal(cache2.size(), 0);
@@ -1111,4 +1120,350 @@ test("resolveLocalTranslationLookup: kana pairs (きよう/きょう, つ/っ, �
 
     assert.equal(queryResult, null, `Expected ${queried} NOT to match ${stored}`);
   }
+});
+
+// ─── Stage 3: Hardened OCR Cache, Blank Guard & Channel Parity Tests ────────
+
+const browserImageHash = loadTsModule("lib/image-hash.ts");
+const stage2Vectors = JSON.parse(
+  fs.readFileSync(path.resolve("docs/audit/dd-phase2-vectors.json"), "utf-8")
+);
+
+function makeRgbaOrBgraImage(width, height, format, colorAt) {
+  const buf = new Uint8Array(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const [r, g, b, a = 255] = colorAt(x, y);
+      const idx = (y * width + x) * 4;
+      if (format === "bgra") {
+        buf[idx] = b;
+        buf[idx + 1] = g;
+        buf[idx + 2] = r;
+        buf[idx + 3] = a;
+      } else {
+        buf[idx] = r;
+        buf[idx + 1] = g;
+        buf[idx + 2] = b;
+        buf[idx + 3] = a;
+      }
+    }
+  }
+  return buf;
+}
+
+test("Stage 3 regression: Stage 2 closest different-sentence pairs (d64=0) NEVER false-match in hardened OCR cache", () => {
+  assert.ok(stage2Vectors.closestDifferentPairs.length >= 5);
+  const cache = ocrCacheMod.createPersistentOcrCache({ maxEntries: 50 });
+  const keyMeta = {
+    engine: "gemini",
+    language: "Japanese",
+    route: "normal",
+    modelVersion: "gemini-ocr-v3",
+  };
+
+  for (const pair of stage2Vectors.closestDifferentPairs) {
+    assert.equal(pair.d64, 0, "Fixture pair should be a proven 64-bit dHash collision");
+    cache.store({
+      sha256: pair.a.sha256,
+      width: pair.a.width,
+      height: pair.a.height,
+      text: pair.aText,
+      ...keyMeta,
+    });
+    // Exact SHA-256 of sentence A hits cleanly
+    const selfHit = cache.lookup({
+      sha256: pair.a.sha256,
+      width: pair.a.width,
+      height: pair.a.height,
+      ...keyMeta,
+    });
+    assert.equal(selfHit?.entry.text, pair.aText);
+    assert.equal(selfHit?.matchType, "exact");
+
+    // Sentence B (identical 64-bit dHash!) MUST NOT false-match sentence A
+    const falseHit = cache.lookup({
+      sha256: pair.b.sha256,
+      width: pair.b.width,
+      height: pair.b.height,
+      ...keyMeta,
+    });
+    assert.equal(falseHit, null, `False match between "${pair.aText}" and "${pair.bText}"`);
+  }
+});
+
+test("Stage 3 regression: worst same-sentence perturbation vectors match exact SHA-256 and safely miss on altered bytes", () => {
+  assert.ok(stage2Vectors.worstSameSentenceCases.length >= 5);
+  const cache = ocrCacheMod.createPersistentOcrCache({ maxEntries: 50 });
+  const keyMeta = {
+    engine: "gemini",
+    language: "Japanese",
+    route: "normal",
+    modelVersion: "gemini-ocr-v3",
+  };
+
+  for (const item of stage2Vectors.worstSameSentenceCases) {
+    cache.store({
+      sha256: item.base.sha256,
+      width: item.base.width,
+      height: item.base.height,
+      text: item.text,
+      ...keyMeta,
+    });
+    const exactHit = cache.lookup({
+      sha256: item.base.sha256,
+      width: item.base.width,
+      height: item.base.height,
+      ...keyMeta,
+    });
+    assert.equal(exactHit?.entry.text, item.text);
+    assert.equal(exactHit?.matchType, "exact");
+
+    // Perceptual disabled -> different bytes safely miss (never return wrong text)
+    if (item.perturbed.sha256 !== item.base.sha256) {
+      const perturbedHit = cache.lookup({
+        sha256: item.perturbed.sha256,
+        width: item.perturbed.width,
+        height: item.perturbed.height,
+        ...keyMeta,
+      });
+      assert.equal(perturbedHit, null);
+    }
+  }
+});
+
+test("Stage 3 blank guard: detectBlankFromPixels accepts thin/low-contrast/single-glyph text and rejects solids/gradients/1px borders", () => {
+  // must-ACCEPT 1: Thin 12px dark stroke on white (600x90)
+  const thinText = makeRgbaOrBgraImage(200, 60, "bgra", (x, y) => {
+    const isStroke = x >= 20 && x <= 40 && (y === 25 || y === 35 || x === 30) && y >= 22 && y <= 38;
+    return isStroke ? [30, 30, 30] : [255, 255, 255];
+  });
+  assert.equal(imageHash.detectBlankFromPixels(thinText, "bgra", 200, 60).isLikelyBlank, false);
+
+  // must-ACCEPT 2: Light-gray (#C8C8C8) text strokes on white (200x60)
+  const lightGrayText = makeRgbaOrBgraImage(200, 60, "rgba", (x, y) => {
+    const isStroke = x >= 30 && x <= 70 && y >= 24 && y <= 36 && (x % 4 === 0 || y === 30);
+    return isStroke ? [200, 200, 200] : [255, 255, 255];
+  });
+  assert.equal(imageHash.detectBlankFromPixels(lightGrayText, "rgba", 200, 60).isLikelyBlank, false);
+
+  // must-ACCEPT 3: Dark-mode low-contrast text (#606474 on #20222A)
+  const darkLowContrast = makeRgbaOrBgraImage(200, 60, "bgra", (x, y) => {
+    const isStroke = x >= 40 && x <= 80 && y >= 24 && y <= 36 && (x % 5 === 0 || y === 28);
+    return isStroke ? [96, 100, 116] : [32, 34, 42];
+  });
+  assert.equal(imageHash.detectBlankFromPixels(darkLowContrast, "bgra", 200, 60).isLikelyBlank, false);
+
+  // must-ACCEPT 4: Safe default for tiny (<4px) crop -> never falsely reject
+  const tiny = makeRgbaOrBgraImage(3, 3, "rgba", () => [255, 255, 255]);
+  assert.equal(imageHash.detectBlankFromPixels(tiny, "rgba", 3, 3).isLikelyBlank, false);
+
+  // must-REJECT 1: Pure white
+  const white = makeRgbaOrBgraImage(200, 60, "bgra", () => [255, 255, 255]);
+  assert.equal(imageHash.detectBlankFromPixels(white, "bgra", 200, 60).isLikelyBlank, true);
+
+  // must-REJECT 2: Pure black
+  const black = makeRgbaOrBgraImage(200, 60, "rgba", () => [0, 0, 0]);
+  assert.equal(imageHash.detectBlankFromPixels(black, "rgba", 200, 60).isLikelyBlank, true);
+
+  // must-REJECT 3: Soft horizontal gradient (step <= 1 per pixel)
+  const grad = makeRgbaOrBgraImage(250, 60, "bgra", (x) => {
+    const v = 180 + Math.floor((x * 60) / 250);
+    return [v, v, v];
+  });
+  assert.equal(imageHash.detectBlankFromPixels(grad, "bgra", 250, 60).isLikelyBlank, true);
+
+  // must-REJECT 4: 1px outer border only on solid white box
+  const borderOnly = makeRgbaOrBgraImage(200, 60, "bgra", (x, y) => {
+    const isBorder = x === 0 || y === 0 || x === 199 || y === 59;
+    return isBorder ? [120, 120, 120] : [255, 255, 255];
+  });
+  assert.equal(imageHash.detectBlankFromPixels(borderOnly, "bgra", 200, 60).isLikelyBlank, true);
+});
+
+test("Stage 3 cache key isolation: engine, route, language, and modelVersion never collide on identical sha256", () => {
+  const cache = ocrCacheMod.createPersistentOcrCache({ maxEntries: 20 });
+  const shared = { sha256: "same_sha256_deadbeef", width: 600, height: 120 };
+
+  cache.store({ ...shared, engine: "windows", language: "ja", route: "normal", modelVersion: "winrt-v1", text: "win-ja-normal" });
+  cache.store({ ...shared, engine: "gemini", language: "Japanese", route: "normal", modelVersion: "gemini-ocr-v3", text: "gem-jp-normal" });
+  cache.store({ ...shared, engine: "gemini", language: "English", route: "normal", modelVersion: "gemini-ocr-v3", text: "gem-en-normal" });
+  cache.store({ ...shared, engine: "gemini", language: "Japanese", route: "vertical", modelVersion: "gemini-ocr-v3", text: "gem-jp-vertical" });
+  cache.store({ ...shared, engine: "gemini", language: "Japanese", route: "normal", modelVersion: "gemini-ocr-v4", text: "gem-jp-v4" });
+
+  assert.equal(cache.size(), 5);
+  assert.equal(cache.lookup({ ...shared, engine: "windows", language: "ja", route: "normal", modelVersion: "winrt-v1" })?.entry.text, "win-ja-normal");
+  assert.equal(cache.lookup({ ...shared, engine: "gemini", language: "Japanese", route: "normal", modelVersion: "gemini-ocr-v3" })?.entry.text, "gem-jp-normal");
+  assert.equal(cache.lookup({ ...shared, engine: "gemini", language: "English", route: "normal", modelVersion: "gemini-ocr-v3" })?.entry.text, "gem-en-normal");
+  assert.equal(cache.lookup({ ...shared, engine: "gemini", language: "Japanese", route: "vertical", modelVersion: "gemini-ocr-v3" })?.entry.text, "gem-jp-vertical");
+  assert.equal(cache.lookup({ ...shared, engine: "gemini", language: "Japanese", route: "normal", modelVersion: "gemini-ocr-v4" })?.entry.text, "gem-jp-v4");
+  assert.equal(cache.lookup({ ...shared, engine: "windows", language: "en-US", route: "normal", modelVersion: "winrt-v1" }), null);
+});
+
+test("Stage 3 rereadWithGemini overwrite: replaces rejected reading on success and keeps old entry on failure", () => {
+  const cache = ocrCacheMod.createPersistentOcrCache({ maxEntries: 20 });
+  const crop = { sha256: "sha_reread_1", width: 500, height: 100 };
+
+  // Initial Windows OCR misread stored
+  cache.store({
+    ...crop,
+    engine: "windows",
+    language: "ja",
+    route: "normal",
+    modelVersion: "winrt-v1",
+    text: "きよう (誤読)",
+  });
+  assert.equal(cache.size(), 1);
+
+  // Failed reread MUST NOT modify or delete existing cache entry
+  const rejectedEmpty = cache.store(
+    {
+      ...crop,
+      engine: "gemini",
+      language: "Japanese",
+      route: "normal",
+      modelVersion: "gemini-ocr-v3",
+      text: "   ",
+    },
+    { overwriteSameCrop: true }
+  );
+  assert.equal(rejectedEmpty, false);
+  assert.equal(
+    cache.lookup({ ...crop, engine: "windows", language: "ja", route: "normal", modelVersion: "winrt-v1" })?.entry.text,
+    "きよう (誤読)"
+  );
+
+  // Successful reread with overwriteSameCrop: true replaces rejected entry
+  assert.equal(
+    cache.store(
+      {
+        ...crop,
+        engine: "gemini",
+        language: "Japanese",
+        route: "normal",
+        modelVersion: "gemini-ocr-v3",
+        text: "きょう (正解)",
+      },
+      { overwriteSameCrop: true }
+    ),
+    true
+  );
+  assert.equal(cache.size(), 1);
+  assert.equal(
+    cache.lookup({ ...crop, engine: "windows", language: "ja", route: "normal", modelVersion: "winrt-v1" }),
+    null
+  );
+  assert.equal(
+    cache.lookup({ ...crop, engine: "gemini", language: "Japanese", route: "normal", modelVersion: "gemini-ocr-v3" })?.entry.text,
+    "きょう (正解)"
+  );
+});
+
+test("Stage 3 persistence safety: atomic write, no leftover tmp, corrupt JSON & v1 drop, max text length, no image bytes stored", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kotoba-ocrcache-persist-"));
+  const cacheFile = path.join(tmpDir, "ocr-cache.json");
+
+  try {
+    // 1. Corrupt JSON -> silent empty cache without throwing
+    fs.writeFileSync(cacheFile, "{broken-json", "utf-8");
+    const cCorrupt = ocrCacheMod.createPersistentOcrCache({ filePath: cacheFile });
+    assert.equal(cCorrupt.size(), 0);
+
+    // 2. Legacy v1 schema -> silently dropped (no migration)
+    fs.writeFileSync(
+      cacheFile,
+      JSON.stringify({
+        version: 1,
+        entries: [{ sha256: "old", dHash: "0000000000000000", width: 100, height: 50, text: "old", engine: "gemini", createdAt: Date.now(), lastHitAt: Date.now() }],
+      }),
+      "utf-8"
+    );
+    const cLegacy = ocrCacheMod.createPersistentOcrCache({ filePath: cacheFile });
+    assert.equal(cLegacy.size(), 0);
+
+    // 3. Rejects empty text and text exceeding max length (4000)
+    const overMax = "あ".repeat(ocrCacheMod.OCR_CACHE_MAX_TEXT_LENGTH + 1);
+    assert.equal(
+      cLegacy.store({ sha256: "s1", width: 100, height: 50, text: "", engine: "gemini", language: "Japanese", route: "normal", modelVersion: "gemini-ocr-v3" }),
+      false
+    );
+    assert.equal(
+      cLegacy.store({ sha256: "s2", width: 100, height: 50, text: overMax, engine: "gemini", language: "Japanese", route: "normal", modelVersion: "gemini-ocr-v3" }),
+      false
+    );
+    assert.equal(cLegacy.size(), 0);
+
+    // 4. Valid store writes atomically with no leftover .tmp files and zero image bytes
+    assert.equal(
+      cLegacy.store({
+        sha256: "s3",
+        width: 200,
+        height: 80,
+        text: "保存テスト",
+        engine: "gemini",
+        language: "Japanese",
+        route: "normal",
+        modelVersion: "gemini-ocr-v3",
+      }),
+      true
+    );
+    const filesInDir = fs.readdirSync(tmpDir);
+    assert.deepEqual(filesInDir, ["ocr-cache.json"]);
+    const persistedRaw = fs.readFileSync(cacheFile, "utf-8");
+    const parsed = JSON.parse(persistedRaw);
+    assert.equal(parsed.version, 2);
+    assert.equal(parsed.entries.length, 1);
+    assert.equal("buffer" in parsed.entries[0], false);
+    assert.equal("base64" in parsed.entries[0], false);
+    assert.equal("pixels" in parsed.entries[0], false);
+
+    // 5. clear() removes file from disk
+    assert.equal(cLegacy.clear(), true);
+    assert.equal(cLegacy.size(), 0);
+    assert.equal(fs.existsSync(cacheFile), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Stage 3 channel order & parity: asymmetric Red vs Blue proves BGRA/RGBA luminance correctness and electron <-> lib parity", () => {
+  // Asymmetric Red (R=255,G=0,B=0 -> Y=76.245) on left half vs Blue (R=0,G=0,B=255 -> Y=29.07) on right half.
+  // Swapping R and B reverses the left>right comparison, proving channel order is genuinely respected.
+  const redBlueColor = (x) => (x < 4 ? [255, 0, 0] : [0, 0, 255]);
+  const gridRgba = makeRgbaOrBgraImage(9, 8, "rgba", redBlueColor);
+  const gridBgra = makeRgbaOrBgraImage(9, 8, "bgra", redBlueColor);
+
+  const elRgba = imageHash.computeDHashFromPixels(gridRgba, "rgba");
+  const elBgra = imageHash.computeDHashFromPixels(gridBgra, "bgra");
+  const brRgba = browserImageHash.computeDHashFromPixels(gridRgba, "rgba");
+  const brBgra = browserImageHash.computeDHashFromPixels(gridBgra, "bgra");
+
+  assert.equal(elRgba.dHash, elBgra.dHash);
+  assert.equal(elRgba.dHash, brRgba.dHash);
+  assert.equal(elBgra.dHash, brBgra.dHash);
+  assert.ok(Math.abs(elRgba.luminanceVariance - elBgra.luminanceVariance) < 1e-9);
+  assert.ok(Math.abs(elRgba.luminanceVariance - brRgba.luminanceVariance) < 1e-9);
+
+  // Passing BGRA bytes mislabeled as RGBA MUST produce a different hash!
+  const wrongFormat = imageHash.computeDHashFromPixels(gridBgra, "rgba");
+  assert.notEqual(wrongFormat.dHash, elBgra.dHash);
+
+  // Parity on detectBlankFromPixels with asymmetric red strokes on blue background (ΔY ≈ 47)
+  const blankColor = (x, y) => (x >= 10 && x <= 30 && y >= 10 && y <= 20 && x % 2 === 0 ? [255, 0, 0] : [0, 0, 255]);
+  const imgRgba = makeRgbaOrBgraImage(60, 30, "rgba", blankColor);
+  const imgBgra = makeRgbaOrBgraImage(60, 30, "bgra", blankColor);
+
+  const elBlankRgba = imageHash.detectBlankFromPixels(imgRgba, "rgba", 60, 30);
+  const elBlankBgra = imageHash.detectBlankFromPixels(imgBgra, "bgra", 60, 30);
+  const brBlankRgba = browserImageHash.detectBlankFromPixels(imgRgba, "rgba", 60, 30);
+  const brBlankBgra = browserImageHash.detectBlankFromPixels(imgBgra, "bgra", 60, 30);
+
+  assert.deepEqual({ ...elBlankRgba }, { ...elBlankBgra });
+  assert.deepEqual({ ...elBlankRgba }, { ...brBlankRgba });
+  assert.deepEqual({ ...elBlankBgra }, { ...brBlankBgra });
+  assert.equal(elBlankBgra.isLikelyBlank, false);
+  // Blue background median luminance should be round(0.114 * 255) = 29 (NOT 76!)
+  assert.equal(elBlankBgra.medianLuminance, 29);
+  // Misinterpreting BGRA blue background as RGBA would falsely report Red luminance (76)!
+  const mislabeledBlank = imageHash.detectBlankFromPixels(imgBgra, "rgba", 60, 30);
+  assert.equal(mislabeledBlank.medianLuminance, 76);
 });

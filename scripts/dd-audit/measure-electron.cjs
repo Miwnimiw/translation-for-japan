@@ -369,27 +369,25 @@ function run() {
       for (const item of items) {
         const hit = cache.lookup({
           sha256: item.feat.sha256,
-          dHash: item.feat.dHash64,
           width: item.feat.width,
           height: item.feat.height,
           engine: "gemini",
           language: "Japanese",
           route: "normal",
-          thumb: item.feat.thumb48x16,
+          modelVersion: "gemini-ocr-v3",
         });
         if (hit && hit.entry.text !== item.text) {
           postFalseMatches++;
         }
         cache.store({
           sha256: item.feat.sha256,
-          dHash: item.feat.dHash64,
           width: item.feat.width,
           height: item.feat.height,
           text: item.text,
           engine: "gemini",
           language: "Japanese",
           route: "normal",
-          thumb: item.feat.thumb48x16,
+          modelVersion: "gemini-ocr-v3",
         });
       }
     }
@@ -398,24 +396,22 @@ function run() {
       const cache = ocrCacheMod.createPersistentOcrCache({ maxEntries: 10 });
       cache.store({
         sha256: p.baseFeat.sha256,
-        dHash: p.baseFeat.dHash64,
         width: p.baseFeat.width,
         height: p.baseFeat.height,
         text: p.text,
         engine: "gemini",
         language: "Japanese",
         route: "normal",
-        thumb: p.baseFeat.thumb48x16,
+        modelVersion: "gemini-ocr-v3",
       });
       const hit = cache.lookup({
         sha256: p.pFeat.sha256,
-        dHash: p.pFeat.dHash64,
         width: p.pFeat.width,
         height: p.pFeat.height,
         engine: "gemini",
         language: "Japanese",
         route: "normal",
-        thumb: p.pFeat.thumb48x16,
+        modelVersion: "gemini-ocr-v3",
       });
       if (hit && hit.entry.text === p.text) {
         postSameMatches.matched++;

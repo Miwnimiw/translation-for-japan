@@ -42,8 +42,6 @@ import { TranslationData, TranslationDataSchema } from "@/lib/schemas";
 import {
   computeBlobFingerprint,
   computeCanvasFingerprint,
-  findCachedBrowserOcr,
-  saveCachedBrowserOcr,
 } from "@/lib/image-hash";
 
 type Mode = "screen" | "upload" | "extractor";
@@ -509,31 +507,13 @@ export default function OcrPage() {
     setOcrError(null);
 
     try {
-      // Compute perceptual fingerprint before releasing croppedCanvas
+      // Compute original-pixel blank-guard fingerprint before releasing croppedCanvas
       const fingerprint = computeCanvasFingerprint(croppedCanvas);
       if (fingerprint?.isLikelyBlank) {
         releaseCanvasResource(croppedCanvas);
         throw new Error(
           "พื้นที่ที่เลือกไม่มีข้อความ (ภาพพื้นหลังเรียบ) กรุณาลากเลือกบริเวณที่มีตัวหนังสือ"
         );
-      }
-      if (fingerprint) {
-        const cached = findCachedBrowserOcr(fingerprint);
-        if (cached) {
-          releaseCanvasResource(croppedCanvas);
-          setLastElectronJobMeta({
-            jobId: `cache_${Date.now()}`,
-            engine: "gemini",
-            durationMs: 0,
-            hasRetainedCrop: false,
-            fromCache: true,
-            cacheMatchType: cached.matchType,
-          });
-          resetDirectTranslationState();
-          setText(cached.text);
-          setModalText(cached.text);
-          return;
-        }
       }
 
       // Convert cropped canvas to PNG blob before releasing croppedCanvas
@@ -572,9 +552,6 @@ export default function OcrPage() {
       }
 
       if (!isCurrentOcrRequest(requestId, controller)) return;
-      if (fingerprint) {
-        saveCachedBrowserOcr(fingerprint, extracted);
-      }
       // Update textarea and open result modal
       setLastElectronJobMeta(null);
       resetDirectTranslationState();
@@ -691,24 +668,6 @@ export default function OcrPage() {
           "รูปภาพที่เลือกไม่มีข้อความ (ภาพพื้นหลังเรียบ) กรุณาเลือกรูปที่มีตัวหนังสือ"
         );
       }
-      if (fingerprint) {
-        const cached = findCachedBrowserOcr(fingerprint);
-        if (cached) {
-          setLastElectronJobMeta({
-            jobId: `cache_${Date.now()}`,
-            engine: "gemini",
-            durationMs: 0,
-            hasRetainedCrop: false,
-            fromCache: true,
-            cacheMatchType: cached.matchType,
-          });
-          resetDirectTranslationState();
-          setText(cached.text);
-          setModalText(cached.text);
-          clearUploadedImage();
-          return;
-        }
-      }
 
       const formData = new FormData();
       formData.append("image", imageFile);
@@ -730,9 +689,6 @@ export default function OcrPage() {
         throw new Error("ไม่พบข้อความที่อ่านได้ในรูปภาพที่เลือก กรุณาลองเลือกรูปภาพใหม่");
       }
       if (!isCurrentOcrRequest(requestId, controller)) return;
-      if (fingerprint) {
-        saveCachedBrowserOcr(fingerprint, extracted);
-      }
       setLastElectronJobMeta(null);
       resetDirectTranslationState();
       setText(extracted);

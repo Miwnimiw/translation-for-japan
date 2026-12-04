@@ -52,14 +52,11 @@ import {
   OcrRouteDecision,
   PreferredLanguageSetting,
   decideOcrRoute,
+  isTallNarrowCrop,
 } from "./win-ocr-protocol";
 import { createWindowsOcrWorkerManager } from "./win-ocr";
-import {
-  DHASH_GRID_HEIGHT,
-  DHASH_GRID_WIDTH,
-  computeDHashFromPixels,
-} from "./image-hash";
-import { createPersistentOcrCache } from "./ocr-cache";
+import { detectBlankFromPixels } from "./image-hash";
+import { OcrCacheRoute, createPersistentOcrCache } from "./ocr-cache";
 
 // ─── Environment & Isolated User Data Profile ────────────────────────────────
 // Modes:
@@ -133,6 +130,8 @@ if (!USER_DATA_CONFIG.isTemporarySmokeProfile) {
 const SETTINGS_FILE = path.join(USER_DATA, "settings.json");
 const API_KEY_FILE = path.join(USER_DATA, "gemini-key.bin");
 const OCR_CACHE_FILE = path.join(USER_DATA, "ocr-cache.json");
+const GEMINI_OCR_CACHE_MODEL_VERSION = "gemini-ocr-v3";
+const WIN_OCR_CACHE_MODEL_VERSION = "winrt-v1";
 const LOG_DIR = path.join(USER_DATA, "logs");
 
 const ocrDiskCache = createPersistentOcrCache({ filePath: OCR_CACHE_FILE });
@@ -642,51 +641,74 @@ async function dispatchGeminiCrop(
 
 const ocrJobManager = createOcrJobManager({
   dispatch: async (crop, signal, options) => {
-    const storeCache = (text: string, engine: "windows" | "gemini") => {
-      if (!text.trim() || (!crop.sha256 && !crop.dHash)) return;
-      ocrDiskCache.store({
-        sha256: crop.sha256 ?? "",
-        dHash: crop.dHash ?? "",
-        width: crop.width,
-        height: crop.height,
-        text,
-        engine,
-      });
-    };
+    const route: OcrCacheRoute = isTallNarrowCrop(crop.width, crop.height) ? "vertical" : "normal";
+    const desktopSettings = loadSettings();
+    const geminiLangKey = desktopSettings.defaultLanguage;
 
-    if (!options?.bypassCache && (crop.sha256 || crop.dHash)) {
+    const lookupCache = (
+      engine: "windows" | "gemini",
+      language: string,
+      modelVersion: string
+    ) => {
+      if (options?.bypassCache || !crop.sha256) return null;
       const hit = ocrDiskCache.lookup({
         sha256: crop.sha256,
-        dHash: crop.dHash,
         width: crop.width,
         height: crop.height,
+        engine,
+        language,
+        route,
+        modelVersion,
       });
-      if (hit) {
-        capturePerf.logMetric("cache_hit", {
-          engine: hit.entry.engine,
-          matchType: hit.matchType,
-          hammingDistance: hit.hammingDistance,
-        });
-        return {
-          text: hit.entry.text,
-          httpStatus: 200,
-          engine: hit.entry.engine,
-          fromCache: true,
-          cacheMatchType: hit.matchType,
-        };
-      }
-    }
+      if (!hit) return null;
+      capturePerf.logMetric("cache_hit", {
+        engine: hit.entry.engine,
+        route: hit.entry.route,
+        language: hit.entry.language,
+        matchType: hit.matchType,
+        hammingDistance: hit.hammingDistance,
+      });
+      return {
+        text: hit.entry.text,
+        httpStatus: 200,
+        engine: hit.entry.engine,
+        fromCache: true as const,
+        cacheMatchType: hit.matchType,
+      };
+    };
+
+    const storeCache = (
+      text: string,
+      engine: "windows" | "gemini",
+      language: string,
+      modelVersion: string,
+      overwriteSameCrop = false
+    ) => {
+      if (signal.aborted || !text.trim() || !crop.sha256) return;
+      ocrDiskCache.store(
+        {
+          sha256: crop.sha256,
+          width: crop.width,
+          height: crop.height,
+          text: text.trim(),
+          engine,
+          language,
+          route,
+          modelVersion,
+        },
+        overwriteSameCrop ? { overwriteSameCrop: true } : undefined
+      );
+    };
 
     if (options?.forceEngine === "gemini") {
       capturePerf.logMetric("route", { engine: "gemini", reason: "reread_forced_gemini" });
       const res = await dispatchGeminiCrop(crop, signal);
-      if (res.text && res.text.trim().length > 0) {
-        storeCache(res.text.trim(), "gemini");
+      if (!signal.aborted && res.text && res.text.trim().length > 0) {
+        storeCache(res.text.trim(), "gemini", geminiLangKey, GEMINI_OCR_CACHE_MODEL_VERSION, true);
       }
       return res;
     }
 
-    const desktopSettings = loadSettings();
     let cachedLangs = winOcrWorker.getCachedLanguages();
 
     // Pre-route check before potentially booting the worker (e.g. gemini mode, non-win32, or vertical heuristic).
@@ -701,10 +723,12 @@ const ocrJobManager = createOcrJobManager({
     });
 
     if (initialDecision.action === "run-gemini") {
+      const cachedGem = lookupCache("gemini", geminiLangKey, GEMINI_OCR_CACHE_MODEL_VERSION);
+      if (cachedGem) return cachedGem;
       capturePerf.logMetric("route", { engine: "gemini", reason: initialDecision.reason });
       const res = await dispatchGeminiCrop(crop, signal);
-      if (res.text && res.text.trim().length > 0) {
-        storeCache(res.text.trim(), "gemini");
+      if (!signal.aborted && res.text && res.text.trim().length > 0) {
+        storeCache(res.text.trim(), "gemini", geminiLangKey, GEMINI_OCR_CACHE_MODEL_VERSION);
       }
       return res;
     }
@@ -732,10 +756,12 @@ const ocrJobManager = createOcrJobManager({
         workerAvailable: winOcrWorker.isSupported() && !probed.error,
       });
       if (decision.action === "run-gemini") {
+        const cachedGem = lookupCache("gemini", geminiLangKey, GEMINI_OCR_CACHE_MODEL_VERSION);
+        if (cachedGem) return cachedGem;
         capturePerf.logMetric("route", { engine: "gemini", reason: decision.reason });
         const res = await dispatchGeminiCrop(crop, signal);
-        if (res.text && res.text.trim().length > 0) {
-          storeCache(res.text.trim(), "gemini");
+        if (!signal.aborted && res.text && res.text.trim().length > 0) {
+          storeCache(res.text.trim(), "gemini", geminiLangKey, GEMINI_OCR_CACHE_MODEL_VERSION);
         }
         return res;
       }
@@ -743,6 +769,10 @@ const ocrJobManager = createOcrJobManager({
         throw new Error(decision.message);
       }
     }
+
+    const winLangKey = decision.langTag;
+    const cachedWin = lookupCache("windows", winLangKey, WIN_OCR_CACHE_MODEL_VERSION);
+    if (cachedWin) return cachedWin;
 
     // Attempt local Windows WinRT OCR (always prefer lossless 2x-upscaled PNG when prepared).
     const winBuffer = options?.localPngBuffer ?? crop.buffer;
@@ -760,7 +790,7 @@ const ocrJobManager = createOcrJobManager({
           reason: decision.reason,
         });
         const cleanWinText = winRes.text.trim();
-        storeCache(cleanWinText, "windows");
+        storeCache(cleanWinText, "windows", winLangKey, WIN_OCR_CACHE_MODEL_VERSION);
         return {
           text: cleanWinText,
           httpStatus: 200,
@@ -772,10 +802,14 @@ const ocrJobManager = createOcrJobManager({
           "Windows OCR ไม่พบข้อความที่อ่านได้ในพื้นที่นี้ (สามารถกด 'อ่านใหม่ด้วย AI' หรือเปลี่ยนเป็นโหมด Auto)"
         );
       }
+      const cachedFallbackGem = lookupCache("gemini", geminiLangKey, GEMINI_OCR_CACHE_MODEL_VERSION);
+      if (cachedFallbackGem) {
+        return { ...cachedFallbackGem, fallbackReason: "windows_empty_fallback" };
+      }
       capturePerf.logMetric("route", { engine: "gemini", reason: "windows_empty_fallback" });
       const gemRes = await dispatchGeminiCrop(crop, signal);
-      if (gemRes.text && gemRes.text.trim().length > 0) {
-        storeCache(gemRes.text.trim(), "gemini");
+      if (!signal.aborted && gemRes.text && gemRes.text.trim().length > 0) {
+        storeCache(gemRes.text.trim(), "gemini", geminiLangKey, GEMINI_OCR_CACHE_MODEL_VERSION);
       }
       return { ...gemRes, engine: "gemini", fallbackReason: "windows_empty_fallback" };
     } catch (err) {
@@ -789,10 +823,14 @@ const ocrJobManager = createOcrJobManager({
         err instanceof Error && err.message === "WIN_OCR_TIMEOUT"
           ? "windows_timeout_fallback"
           : "windows_error_fallback";
+      const cachedFallbackGem = lookupCache("gemini", geminiLangKey, GEMINI_OCR_CACHE_MODEL_VERSION);
+      if (cachedFallbackGem) {
+        return { ...cachedFallbackGem, fallbackReason };
+      }
       capturePerf.logMetric("route", { engine: "gemini", reason: fallbackReason });
       const gemRes = await dispatchGeminiCrop(crop, signal);
-      if (gemRes.text && gemRes.text.trim().length > 0) {
-        storeCache(gemRes.text.trim(), "gemini");
+      if (!signal.aborted && gemRes.text && gemRes.text.trim().length > 0) {
+        storeCache(gemRes.text.trim(), "gemini", geminiLangKey, GEMINI_OCR_CACHE_MODEL_VERSION);
       }
       return { ...gemRes, engine: "gemini", fallbackReason };
     }
@@ -1106,15 +1144,16 @@ async function handleRegionSelected(payload: RawOverlayRegionPayload): Promise<v
     const rawCroppedImage = source.thumbnail.crop(cropRect);
     const croppedSize = rawCroppedImage.getSize();
 
-    // Compute 64-bit perceptual dHash & flat/blank region guard (< 0.5 ms in C++ NativeImage).
-    let cropDHash: string | undefined;
+    // Original-pixel blank/flat/gradient/border-only guard (BGRA from Electron NativeImage.toBitmap()).
     try {
-      const tinyBitmap = rawCroppedImage
-        .resize({ width: DHASH_GRID_WIDTH, height: DHASH_GRID_HEIGHT, quality: "good" })
-        .toBitmap();
-      const hashMetrics = computeDHashFromPixels(tinyBitmap, "bgra");
-      cropDHash = hashMetrics.dHash;
-      if (hashMetrics.isLikelyBlank) {
+      const rawBitmap = rawCroppedImage.toBitmap();
+      const blankMetrics = detectBlankFromPixels(
+        rawBitmap,
+        "bgra",
+        croppedSize.width,
+        croppedSize.height
+      );
+      if (blankMetrics.isLikelyBlank) {
         captureInProgress = false;
         hiddenForCapture = false;
         restoreAfterCapture();
@@ -1125,7 +1164,7 @@ async function handleRegionSelected(payload: RawOverlayRegionPayload): Promise<v
         return;
       }
     } catch {
-      // Never block capture if thumbnail hashing fails unexpectedly.
+      // Safe-default: never block capture if blank detection fails unexpectedly.
     }
 
     const desktopSettings = loadSettings();
@@ -1207,7 +1246,6 @@ async function handleRegionSelected(payload: RawOverlayRegionPayload): Promise<v
         height: clamped.height,
         capturedAt: Date.now(),
         sha256: cropSha256,
-        ...(cropDHash ? { dHash: cropDHash } : {}),
       },
       initialEngine,
       localPngBuffer ? { localPngBuffer } : undefined

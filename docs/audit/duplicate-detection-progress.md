@@ -20,8 +20,8 @@
 | Stage | Commit | Status | Tests (pass/total) | Key Decisions / Numbers |
 |---|---|---|---|---|
 | Stage 0 — Baseline | `cc63d04` (`dd-baseline-cc63d04`) | Verified | 39 / 39 | Clean baseline tag created; full gate PASS |
-| Stage 1 — Close Phase 1 gaps | *(pending commit)* | Tested · Audited | 42 / 42 | Added pure `resolveCacheWriteParams`, removed `findLocalTranslation`, added 3 new test cases, audited & hardened cross-path OCR loading state |
-| Stage 2 — Measurement harness | — | — | — | — |
+| Stage 1 — Close Phase 1 gaps | `fa1caa6` | Implemented · Committed · Tested · Audited | 42 / 42 | Added pure `resolveCacheWriteParams`, removed `findLocalTranslation`, added 3 new test cases, audited & hardened cross-path OCR loading state |
+| Stage 2 — Measurement harness | *(pending commit)* | Implemented · Tested · Audited | 42 / 42 | 11,352 diff pairs measured on Electron 45.3.0: d64 min=0 (4,116 ≤3), d256 min=0, MAD48 min=0.02 vs same max=2.24; 9×8 blank guard had 3 false rejects + 2 false accepts |
 | Stage 3 — OCR image cache hardening | — | — | — | — |
 | Stage 4 — OCR cache UI & clear | — | — | — | — |
 | Stage 5 — Browser/upload OCR cache audit | — | — | — | — |

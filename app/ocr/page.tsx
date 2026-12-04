@@ -15,6 +15,7 @@ import {
   Sparkles,
   ArrowRight,
   Monitor,
+  RotateCcw,
 } from "lucide-react";
 import ScreenRegionSelector from "@/components/ScreenRegionSelector";
 import OcrResultModal from "@/components/OcrResultModal";
@@ -22,13 +23,21 @@ import ResultCard from "@/components/ResultCard";
 import { TranslationResult, VocabularyEntry, FlashcardEntry, SavedTextEntry } from "@/lib/types";
 import {
   addFlashcard,
-  findLocalTranslation,
-  saveCachedTranslation,
+  getCachedTranslation,
+  getSavedTexts,
+  normalizeLookupText,
   saveSavedText,
   saveVocabulary,
+  setCachedTranslation,
+  TRANSLATION_CACHE_PROMPT_VERSION,
+  type TranslationCacheKeyParams,
 } from "@/lib/storage";
+import {
+  resolveLocalTranslationLookup,
+  type LocalTranslationSource,
+} from "@/lib/translation-lookup";
 import { generateId } from "@/lib/id";
-import { TranslationData } from "@/lib/schemas";
+import { TranslationData, TranslationDataSchema } from "@/lib/schemas";
 import {
   computeBlobFingerprint,
   computeCanvasFingerprint,
@@ -95,11 +104,18 @@ export default function OcrPage() {
   const [translating, setTranslating] = useState(false);
   const [translateError, setTranslateError] = useState<string | null>(null);
   const [translationData, setTranslationData] = useState<TranslationData | null>(null);
+  const [translationSource, setTranslationSource] = useState<LocalTranslationSource | null>(null);
   const [vocabResult, setVocabResult] = useState<TranslationResult | null>(null);
   const [savedCard, setSavedCard] = useState(false);
-  const [savedTextSuccess, setSavedTextSuccess] = useState(false);
+  const [savedTextFeedback, setSavedTextFeedback] = useState<
+    "created" | "updated-filled" | "updated-unchanged" | null
+  >(null);
+  const [pendingDupCard, setPendingDupCard] = useState<FlashcardEntry | null>(null);
   const directTranslateRequestIdRef = useRef(0);
   const directTranslateAbortControllerRef = useRef<AbortController | null>(null);
+  const lastDirectTranslateParamsRef = useRef<TranslationCacheKeyParams | null>(null);
+  const savedTextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const savedCardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Detect Electron environment after mount (avoids SSR/client hydration mismatch)
   const [isElectron, setIsElectron] = useState(false);
@@ -693,16 +709,22 @@ export default function OcrPage() {
         directTranslateAbortControllerRef.current.abort();
         directTranslateAbortControllerRef.current = null;
       }
+      if (savedTextTimerRef.current) clearTimeout(savedTextTimerRef.current);
+      if (savedCardTimerRef.current) clearTimeout(savedCardTimerRef.current);
     };
   }, []);
 
-  async function runDirectTranslate(forcedLang: "Japanese" | "English" | "auto" = "auto") {
-    const trimmed = text.trim();
+  async function runDirectTranslate(
+    forcedLang: "Japanese" | "English" | "auto" = "auto",
+    options?: { forceRefresh?: boolean; capturedParams?: TranslationCacheKeyParams }
+  ) {
+    const trimmed = (options?.capturedParams?.text ?? text).trim();
     if (!trimmed) {
       setTranslateError("ไม่มีข้อความให้แปล กรุณาพิมพ์หรืออ่านข้อความจากภาพก่อน");
       return;
     }
 
+    const forceRefresh = Boolean(options?.forceRefresh);
     if (directTranslateAbortControllerRef.current) {
       directTranslateAbortControllerRef.current.abort();
       directTranslateAbortControllerRef.current = null;
@@ -711,15 +733,37 @@ export default function OcrPage() {
     const controller = new AbortController();
     directTranslateAbortControllerRef.current = controller;
 
+    const requestParams: TranslationCacheKeyParams = options?.capturedParams ?? {
+      text: trimmed,
+      sourceLanguage: forcedLang,
+      targetLanguage: "Thai",
+      task: "translation",
+      context: [],
+      model: "",
+      promptVersion: TRANSLATION_CACHE_PROMPT_VERSION,
+    };
+
     setTranslateError(null);
-    setTranslationData(null);
+    setSavedTextFeedback(null);
+    setSavedCard(false);
+    setPendingDupCard(null);
     setVocabResult(null);
 
-    const localTranslation = findLocalTranslation(trimmed, forcedLang);
-    if (localTranslation) {
-      setTranslating(false);
-      setTranslationData(localTranslation);
-      return;
+    if (!forceRefresh) {
+      const localHit = resolveLocalTranslationLookup({
+        params: requestParams,
+        savedTexts: getSavedTexts(),
+        getCached: getCachedTranslation,
+      });
+      if (localHit) {
+        lastDirectTranslateParamsRef.current = requestParams;
+        setTranslating(false);
+        setTranslationData(localHit.data);
+        setTranslationSource(localHit.source);
+        return;
+      }
+      setTranslationData(null);
+      setTranslationSource(null);
     }
 
     setTranslating(true);
@@ -729,42 +773,42 @@ export default function OcrPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          text: trimmed,
-          sourceLanguage: forcedLang,
-          targetLanguage: "Thai",
+          text: requestParams.text,
+          sourceLanguage: requestParams.sourceLanguage,
+          targetLanguage: requestParams.targetLanguage ?? "Thai",
           task: "translation",
         }),
         signal: controller.signal,
       });
 
-      if (
-        !isMountedRef.current ||
-        requestId !== directTranslateRequestIdRef.current ||
-        controller.signal.aborted
-      ) {
-        return;
-      }
-
-      if (res.status === 499) {
+      if (controller.signal.aborted || res.status === 499) {
         return;
       }
 
       const body = await res.json();
-      if (
-        !isMountedRef.current ||
-        requestId !== directTranslateRequestIdRef.current ||
-        controller.signal.aborted
-      ) {
+      if (controller.signal.aborted) {
         return;
       }
 
-      if (!res.ok || !body.success) {
+      if (!res.ok || !body?.success) {
         throw new Error(body?.error?.message || "แปลข้อความไม่สำเร็จ");
       }
 
-      const translated = body.data as TranslationData;
-      saveCachedTranslation(translated);
-      setTranslationData(translated);
+      const parsedData = TranslationDataSchema.safeParse(body.data);
+      if (!parsedData.success || !parsedData.data.translatedText.trim()) {
+        throw new Error("ข้อมูลคำแปลจากเซิร์ฟเวอร์ไม่ถูกต้อง");
+      }
+
+      // Race-safe cache write using params captured before the request.
+      setCachedTranslation(requestParams, parsedData.data);
+
+      if (!isMountedRef.current || requestId !== directTranslateRequestIdRef.current) {
+        return;
+      }
+
+      lastDirectTranslateParamsRef.current = requestParams;
+      setTranslationData(parsedData.data);
+      setTranslationSource(null);
     } catch (err) {
       if (
         isAbortError(err, controller) ||
@@ -782,6 +826,23 @@ export default function OcrPage() {
         }
       }
     }
+  }
+
+  function handleRetranslateDirect() {
+    if (!translationData || translating) return;
+    const baseParams: TranslationCacheKeyParams = lastDirectTranslateParamsRef.current ?? {
+      text: translationData.originalText,
+      sourceLanguage: translationData.sourceLanguage,
+      targetLanguage: "Thai",
+      task: "translation",
+      context: [],
+      model: "",
+      promptVersion: TRANSLATION_CACHE_PROMPT_VERSION,
+    };
+    void runDirectTranslate(baseParams.sourceLanguage, {
+      forceRefresh: true,
+      capturedParams: baseParams,
+    });
   }
 
   async function handleCopy() {
@@ -812,14 +873,24 @@ export default function OcrPage() {
 
   function handleSaveText() {
     if (!translationData) return;
+    setPendingDupCard(null);
+    const reading = translationData.reading || vocabResult?.reading || null;
+    const normalizedOriginal = normalizeLookupText(translationData.originalText);
+    const existingBefore = getSavedTexts().find(
+      (item) =>
+        normalizeLookupText(item.originalText) === normalizedOriginal &&
+        item.sourceLanguage === translationData.sourceLanguage
+    );
+
     const entry: SavedTextEntry = {
       id: generateId("text"),
       originalText: translationData.originalText,
+      reading,
       translatedSummary: translationData.translatedText,
       result: vocabResult || {
         sourceLanguage: translationData.sourceLanguage,
         word: translationData.originalText,
-        reading: null,
+        reading,
         meaning: [translationData.translatedText],
         explanation: "",
         examples: [],
@@ -828,39 +899,76 @@ export default function OcrPage() {
       sourceLanguage: translationData.sourceLanguage,
       createdAt: new Date().toISOString(),
     };
-    saveSavedText(entry);
-    setSavedTextSuccess(true);
-    setTimeout(() => setSavedTextSuccess(false), 2000);
+
+    const res = saveSavedText(entry);
+    let feedback: "created" | "updated-filled" | "updated-unchanged" = "created";
+    if (res.status === "updated") {
+      const changed =
+        !existingBefore ||
+        (existingBefore.reading ?? null) !== (res.entry.reading ?? null) ||
+        existingBefore.translatedSummary !== res.entry.translatedSummary ||
+        JSON.stringify(existingBefore.result) !== JSON.stringify(res.entry.result);
+      feedback = changed ? "updated-filled" : "updated-unchanged";
+    }
+
+    setSavedTextFeedback(feedback);
+    if (savedTextTimerRef.current) clearTimeout(savedTextTimerRef.current);
+    savedTextTimerRef.current = setTimeout(() => {
+      if (isMountedRef.current) setSavedTextFeedback(null);
+      savedTextTimerRef.current = null;
+    }, 3000);
+  }
+
+  function markOcrCardAdded() {
+    setSavedCard(true);
+    if (savedCardTimerRef.current) clearTimeout(savedCardTimerRef.current);
+    savedCardTimerRef.current = setTimeout(() => {
+      if (isMountedRef.current) setSavedCard(false);
+      savedCardTimerRef.current = null;
+    }, 2000);
   }
 
   function handleAddFlashcard() {
     if (!translationData) return;
-    const vocabId = generateId("vocab");
-    saveVocabulary({
-      id: vocabId,
+    const reading = translationData.reading || null;
+    const savedVocabEntry = saveVocabulary({
+      id: generateId("vocab"),
       sourceLanguage: translationData.sourceLanguage,
       word: translationData.originalText,
-      reading: null,
+      reading,
       meaning: [translationData.translatedText],
       explanation: "",
       examples: [],
       relatedWords: [],
       createdAt: new Date().toISOString(),
     });
-    addFlashcard({
+    const card: FlashcardEntry = {
       id: generateId("card"),
-      vocabularyId: vocabId,
+      vocabularyId: savedVocabEntry.id,
       word: translationData.originalText,
-      reading: null,
+      reading,
       meaning: [translationData.translatedText],
       explanation: "",
       examples: [],
       language: translationData.sourceLanguage,
       createdAt: new Date().toISOString(),
       reviewStatus: "new",
-    });
-    setSavedCard(true);
-    setTimeout(() => setSavedCard(false), 2000);
+    };
+
+    const res = addFlashcard(card);
+    if (res.duplicate) {
+      setPendingDupCard(card);
+      return;
+    }
+    setPendingDupCard(null);
+    markOcrCardAdded();
+  }
+
+  function handleConfirmAddDuplicateCard() {
+    if (!pendingDupCard) return;
+    addFlashcard(pendingDupCard, { allowDuplicate: true });
+    setPendingDupCard(null);
+    markOcrCardAdded();
   }
 
   return (
@@ -1209,7 +1317,11 @@ export default function OcrPage() {
             onClick={() => {
               setText("");
               setTranslationData(null);
+              setTranslationSource(null);
+              lastDirectTranslateParamsRef.current = null;
               setVocabResult(null);
+              setPendingDupCard(null);
+              setSavedTextFeedback(null);
               setLastElectronJobMeta(null);
               if (typeof window !== "undefined" && window.electronAPI?.clearRetainedOcrCrop) {
                 void window.electronAPI.clearRetainedOcrCrop();
@@ -1233,10 +1345,32 @@ export default function OcrPage() {
       {/* Translation Result Card (if user translates here) */}
       {translationData && (
         <div className="kotoba-reveal mt-6 border border-line dark:border-line-dark rounded-xl bg-paper dark:bg-paper-dark overflow-hidden shadow-sm">
-          <div className="flex items-center justify-between px-5 py-3 border-b border-line dark:border-line-dark bg-ai-50/50 dark:bg-ai-700/10">
-            <span className="text-xs uppercase tracking-wide font-medium text-ai-700 dark:text-ai-300">
-              {translationData.sourceLanguage} → {translationData.targetLanguage}
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 border-b border-line dark:border-line-dark bg-ai-50/50 dark:bg-ai-700/10">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs uppercase tracking-wide font-medium text-ai-700 dark:text-ai-300">
+                {translationData.sourceLanguage} → {translationData.targetLanguage}
+              </span>
+              {translationSource && (
+                <>
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30">
+                    {translationSource === "saved" ? "จากคลังที่บันทึกไว้" : "จากแคช (0 Token)"}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={translating}
+                    onClick={handleRetranslateDirect}
+                    className="kotoba-btn focus-ring inline-flex items-center gap-1 text-[11px] font-medium text-ai-700 dark:text-ai-200 border border-ai-300 dark:border-ai-500 rounded-full px-2.5 py-0.5 hover:bg-ai-50 dark:hover:bg-ai-700/20 disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {translating ? (
+                      <Loader2 size={11} className="animate-spin" />
+                    ) : (
+                      <RotateCcw size={11} className="kotoba-icon-reset" />
+                    )}
+                    แปลใหม่
+                  </button>
+                </>
+              )}
+            </div>
             <button
               onClick={() => void handleCopyTranslation(translationData.translatedText)}
               className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs text-ink-soft hover:text-ai-600 dark:text-ink-dark/60 dark:hover:text-ai-300 rounded px-2 py-1"
@@ -1260,10 +1394,16 @@ export default function OcrPage() {
               <button
                 onClick={handleSaveText}
                 className={`kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium rounded-lg border border-ai-300 dark:border-ai-500 text-ai-700 dark:text-ai-100 px-3.5 py-2 hover:bg-ai-50 dark:hover:bg-ai-700/20 ${
-                  savedTextSuccess ? "kotoba-feedback-pop bg-ai-50 dark:bg-ai-700/20" : ""
+                  savedTextFeedback ? "kotoba-feedback-pop bg-ai-50 dark:bg-ai-700/20" : ""
                 }`}
               >
-                {savedTextSuccess ? "บันทึกแล้ว ✓" : "บันทึกข้อความ (Save Text)"}
+                {savedTextFeedback === "created"
+                  ? "บันทึกแล้ว ✓"
+                  : savedTextFeedback === "updated-filled"
+                    ? "มีข้อความนี้อยู่แล้ว (อัปเดตข้อมูลที่ขาดให้แล้ว)"
+                    : savedTextFeedback === "updated-unchanged"
+                      ? "มีข้อความนี้อยู่ในคลังแล้ว"
+                      : "บันทึกข้อความ (Save Text)"}
               </button>
               <button
                 onClick={handleAddFlashcard}
@@ -1274,6 +1414,28 @@ export default function OcrPage() {
                 {savedCard ? "เพิ่มลง Flashcards แล้ว ✓" : "สร้าง Flashcard"}
               </button>
             </div>
+            {pendingDupCard && (
+              <div className="kotoba-reveal flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
+                <span className="text-ink dark:text-ink-dark">มีการ์ดคำนี้อยู่แล้ว</span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleConfirmAddDuplicateCard}
+                    className="kotoba-btn focus-ring rounded border border-vermilion/40 bg-paper dark:bg-paper-dark px-2.5 py-1 text-xs font-medium text-vermilion hover:bg-vermilion/10"
+                  >
+                    เพิ่มอยู่ดี
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingDupCard(null)}
+                    aria-label="ปิดข้อความแจ้งเตือน"
+                    className="kotoba-btn focus-ring rounded p-1 text-ink-soft hover:text-ink dark:text-ink-dark/60 dark:hover:text-ink-dark"
+                  >
+                    <X size={13} className="kotoba-icon-close" />
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

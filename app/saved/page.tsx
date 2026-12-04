@@ -15,7 +15,13 @@ import {
   saveVocabulary,
   hasCompleteDeepAnalysis,
   findLocalDeepAnalysis,
+  getCachedTranslation,
+  setCachedTranslation,
+  TRANSLATION_CACHE_PROMPT_VERSION,
+  type TranslationCacheKeyParams,
 } from "@/lib/storage";
+import { resolveLocalTranslationLookup } from "@/lib/translation-lookup";
+import { TranslationDataSchema, VocabularyResultSchema } from "@/lib/schemas";
 import { generateId } from "@/lib/id";
 
 type LangFilter = "all" | SourceLanguage;
@@ -29,6 +35,10 @@ export default function SavedTextPage() {
   const [editDraft, setEditDraft] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [justAddedId, setJustAddedId] = useState<string | null>(null);
+  const [pendingRowDupCard, setPendingRowDupCard] = useState<{
+    entryId: string;
+    card: FlashcardEntry;
+  } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   // ── Deep Analysis State ──────────────────────────────────────────────────
@@ -37,6 +47,7 @@ export default function SavedTextPage() {
   const [deepAnalysisError, setDeepAnalysisError] = useState<string | null>(null);
   const [deepAnalysisSavedVocab, setDeepAnalysisSavedVocab] = useState(false);
   const [deepAnalysisSavedCard, setDeepAnalysisSavedCard] = useState(false);
+  const [pendingModalDupCard, setPendingModalDupCard] = useState<FlashcardEntry | null>(null);
   const [deepAnalysisSuccessTick, setDeepAnalysisSuccessTick] = useState(0);
   const deepAnalysisRequestIdRef = useRef(0);
   const deepAnalysisAbortControllerRef = useRef<AbortController | null>(null);
@@ -85,12 +96,16 @@ export default function SavedTextPage() {
       cancelActiveDeepAnalysis();
       setOpenId(null);
     }
+    if (pendingRowDupCard?.entryId === id) {
+      setPendingRowDupCard(null);
+    }
     deleteSavedText(id);
     setEntries(getSavedTexts());
     setConfirmDeleteId(null);
   }
 
   function startEdit(entry: SavedTextEntry) {
+    setPendingRowDupCard(null);
     setEditingId(entry.id);
     setEditDraft(entry.originalText);
   }
@@ -121,7 +136,7 @@ export default function SavedTextPage() {
       id: generateId("vocab"),
       sourceLanguage: r.sourceLanguage,
       word: r.word,
-      reading: r.reading,
+      reading: r.reading ?? entry.reading ?? null,
       partOfSpeech: r.partOfSpeech,
       meaning: r.meaning,
       explanation: r.explanation,
@@ -144,9 +159,31 @@ export default function SavedTextPage() {
       createdAt: new Date().toISOString(),
       reviewStatus: "new",
     };
-    addFlashcard(card);
+    const res = addFlashcard(card);
+    if (res.duplicate) {
+      setPendingRowDupCard({ entryId: entry.id, card });
+      return;
+    }
+    setPendingRowDupCard(null);
     setJustAddedId(entry.id);
-    setTimeout(() => setJustAddedId((cur) => (cur === entry.id ? null : cur)), 1500);
+    setTimeout(() => {
+      if (isMountedRef.current) {
+        setJustAddedId((cur) => (cur === entry.id ? null : cur));
+      }
+    }, 1500);
+  }
+
+  function handleConfirmAddRowDuplicateCard() {
+    if (!pendingRowDupCard) return;
+    const { entryId, card } = pendingRowDupCard;
+    addFlashcard(card, { allowDuplicate: true });
+    setPendingRowDupCard(null);
+    setJustAddedId(entryId);
+    setTimeout(() => {
+      if (isMountedRef.current) {
+        setJustAddedId((cur) => (cur === entryId ? null : cur));
+      }
+    }, 1500);
   }
 
   const openEntry = entries.find((e) => e.id === openId) || null;
@@ -160,89 +197,145 @@ export default function SavedTextPage() {
     setDeepAnalysisLoading(false);
     setDeepAnalysisSavedVocab(false);
     setDeepAnalysisSavedCard(false);
+    setPendingModalDupCard(null);
     setDeepAnalysisSuccessTick(0);
   }, [openId, cancelActiveDeepAnalysis]);
 
-  async function handleDeepAnalysis(entry: SavedTextEntry) {
-    if (hasCompleteDeepAnalysis(deepAnalysisResult)) {
-      cancelActiveDeepAnalysis();
-      setDeepAnalysisLoading(false);
-      return;
-    }
-    if (hasCompleteDeepAnalysis(entry.result)) {
-      cancelActiveDeepAnalysis();
-      setDeepAnalysisLoading(false);
-      setDeepAnalysisResult(entry.result);
-      return;
+  async function handleDeepAnalysis(
+    entry: SavedTextEntry,
+    options?: { forceRefresh?: boolean }
+  ) {
+    const forceRefresh = Boolean(options?.forceRefresh);
+    const vocabParams: TranslationCacheKeyParams = {
+      text: entry.originalText,
+      sourceLanguage: entry.sourceLanguage,
+      targetLanguage: "Thai",
+      task: "vocabulary",
+      context: [],
+      model: "",
+      promptVersion: TRANSLATION_CACHE_PROMPT_VERSION,
+    };
+
+    if (!forceRefresh) {
+      if (hasCompleteDeepAnalysis(deepAnalysisResult)) {
+        cancelActiveDeepAnalysis();
+        setDeepAnalysisLoading(false);
+        return;
+      }
+      if (hasCompleteDeepAnalysis(entry.result)) {
+        cancelActiveDeepAnalysis();
+        setDeepAnalysisLoading(false);
+        setDeepAnalysisResult(entry.result);
+        return;
+      }
     }
 
     cancelActiveDeepAnalysis();
     const requestId = ++deepAnalysisRequestIdRef.current;
 
-    const localAnalysis = findLocalDeepAnalysis(entry.originalText, entry.sourceLanguage);
-    if (localAnalysis) {
-      updateSavedText(entry.id, {
-        result: localAnalysis,
-        reading: localAnalysis.reading || entry.reading,
+    if (!forceRefresh) {
+      const localAnalysis = findLocalDeepAnalysis(entry.originalText, entry.sourceLanguage);
+      if (localAnalysis) {
+        updateSavedText(entry.id, {
+          result: localAnalysis,
+          reading: localAnalysis.reading || entry.reading,
+        });
+        setEntries(getSavedTexts());
+        setDeepAnalysisLoading(false);
+        setDeepAnalysisResult(localAnalysis);
+        setDeepAnalysisSuccessTick((t) => t + 1);
+        return;
+      }
+
+      const cachedHit = resolveLocalTranslationLookup({
+        params: vocabParams,
+        savedTexts: [],
+        getCached: getCachedTranslation,
       });
-      setEntries(getSavedTexts());
-      setDeepAnalysisLoading(false);
-      setDeepAnalysisResult(localAnalysis);
-      setDeepAnalysisSuccessTick((t) => t + 1);
-      return;
+      if (cachedHit?.data.vocabularyDetails) {
+        const parsedCached = VocabularyResultSchema.safeParse(cachedHit.data.vocabularyDetails);
+        if (parsedCached.success) {
+          const cachedResult = parsedCached.data as TranslationResult;
+          if (!hasCompleteDeepAnalysis(entry.result)) {
+            updateSavedText(entry.id, {
+              result: cachedResult,
+              reading: cachedResult.reading || entry.reading,
+            });
+            setEntries(getSavedTexts());
+          }
+          setDeepAnalysisLoading(false);
+          setDeepAnalysisResult(cachedResult);
+          setDeepAnalysisSuccessTick((t) => t + 1);
+          return;
+        }
+      }
     }
 
     const controller = new AbortController();
     deepAnalysisAbortControllerRef.current = controller;
 
     setDeepAnalysisLoading(true);
-    setDeepAnalysisResult(null);
+    if (!forceRefresh) {
+      setDeepAnalysisResult(null);
+    }
     setDeepAnalysisError(null);
     setDeepAnalysisSavedVocab(false);
     setDeepAnalysisSavedCard(false);
+    setPendingModalDupCard(null);
     try {
       const res = await fetch("/api/translate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          text: entry.originalText,
-          sourceLanguage: entry.sourceLanguage,
+          text: vocabParams.text,
+          sourceLanguage: vocabParams.sourceLanguage,
           targetLanguage: "Thai",
           task: "vocabulary",
         }),
         signal: controller.signal,
       });
 
-      if (
-        !isMountedRef.current ||
-        requestId !== deepAnalysisRequestIdRef.current ||
-        controller.signal.aborted
-      ) {
-        return;
-      }
-
-      if (res.status === 499) {
+      if (controller.signal.aborted || res.status === 499) {
         return;
       }
 
       const body = await res.json();
-      if (
-        !isMountedRef.current ||
-        requestId !== deepAnalysisRequestIdRef.current ||
-        controller.signal.aborted
-      ) {
+      if (controller.signal.aborted) {
         return;
       }
 
-      if (!res.ok || !body.success) {
+      if (!res.ok || !body?.success) {
         throw new Error(body?.error?.message || "ไม่สามารถวิเคราะห์ข้อความได้");
       }
-      const result = (body.data?.vocabularyDetails || body.result) as TranslationResult;
-      updateSavedText(entry.id, {
-        result,
-        reading: result.reading || entry.reading,
+
+      const parsedData = TranslationDataSchema.safeParse(body.data);
+      const parsedVocab = VocabularyResultSchema.safeParse(
+        body.data?.vocabularyDetails || body.result
+      );
+      if (!parsedData.success || !parsedVocab.success) {
+        throw new Error("ข้อมูลผลการวิเคราะห์จากเซิร์ฟเวอร์ไม่ถูกต้อง");
+      }
+
+      // Race-safe cache write (overwrites cache entry only).
+      setCachedTranslation(vocabParams, {
+        ...parsedData.data,
+        vocabularyDetails: parsedVocab.data,
       });
-      setEntries(getSavedTexts());
+
+      if (!isMountedRef.current || requestId !== deepAnalysisRequestIdRef.current) {
+        return;
+      }
+
+      const result = parsedVocab.data as TranslationResult;
+      // Never silently overwrite an existing complete deep analysis stored in Saved Text
+      // (especially on "วิเคราะห์ใหม่"); only fill when the Saved Text entry had none yet.
+      if (!forceRefresh && !hasCompleteDeepAnalysis(entry.result)) {
+        updateSavedText(entry.id, {
+          result,
+          reading: result.reading || entry.reading,
+        });
+        setEntries(getSavedTexts());
+      }
       setDeepAnalysisResult(result);
       setDeepAnalysisSuccessTick((t) => t + 1);
     } catch (err) {
@@ -305,7 +398,7 @@ export default function SavedTextPage() {
       grammarPoints: activeResult.grammarPoints,
       createdAt: new Date().toISOString(),
     });
-    addFlashcard({
+    const card: FlashcardEntry = {
       id: generateId("card"),
       vocabularyId: savedVocab.id,
       word: activeResult.word,
@@ -316,8 +409,21 @@ export default function SavedTextPage() {
       language: activeResult.sourceLanguage,
       createdAt: new Date().toISOString(),
       reviewStatus: "new",
-    });
+    };
+    const res = addFlashcard(card);
     setDeepAnalysisSavedVocab(true);
+    if (res.duplicate) {
+      setPendingModalDupCard(card);
+      return;
+    }
+    setPendingModalDupCard(null);
+    setDeepAnalysisSavedCard(true);
+  }
+
+  function handleConfirmAddModalDuplicateCard() {
+    if (!pendingModalDupCard) return;
+    addFlashcard(pendingModalDupCard, { allowDuplicate: true });
+    setPendingModalDupCard(null);
     setDeepAnalysisSavedCard(true);
   }
 
@@ -389,11 +495,15 @@ export default function SavedTextPage() {
                   </div>
                 </div>
               ) : (
-                <div className="group flex items-center gap-3 p-4">
-                  <button
-                    onClick={() => setOpenId(entry.id)}
-                    className="focus-ring flex-1 min-w-0 text-left"
-                  >
+                <div>
+                  <div className="group flex items-center gap-3 p-4">
+                    <button
+                      onClick={() => {
+                        setPendingRowDupCard(null);
+                        setOpenId(entry.id);
+                      }}
+                      className="focus-ring flex-1 min-w-0 text-left"
+                    >
                     <div className="flex items-baseline gap-2">
                       <span
                         className={
@@ -463,6 +573,29 @@ export default function SavedTextPage() {
                     <ChevronRight size={16} className="kotoba-arrow-nudge text-ink-soft/40 dark:text-ink-dark/30" />
                   </div>
                 </div>
+                {pendingRowDupCard?.entryId === entry.id && (
+                  <div className="kotoba-reveal mx-4 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
+                    <span className="text-ink dark:text-ink-dark">มีการ์ดคำนี้อยู่แล้ว</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleConfirmAddRowDuplicateCard}
+                        className="kotoba-btn focus-ring rounded border border-vermilion/40 bg-paper dark:bg-paper-dark px-2.5 py-1 text-xs font-medium text-vermilion hover:bg-vermilion/10"
+                      >
+                        เพิ่มอยู่ดี
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPendingRowDupCard(null)}
+                        aria-label="ปิดข้อความแจ้งเตือน"
+                        className="kotoba-btn focus-ring rounded p-1 text-ink-soft hover:text-ink dark:text-ink-dark/60 dark:hover:text-ink-dark"
+                      >
+                        <X size={13} className="kotoba-icon-close" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
               )}
             </li>
           ))}
@@ -566,7 +699,11 @@ export default function SavedTextPage() {
                   <p className="font-medium">เกิดข้อผิดพลาด</p>
                   <p className="mt-0.5">{deepAnalysisError}</p>
                   <button
-                    onClick={() => handleDeepAnalysis(openEntry)}
+                    onClick={() =>
+                      void handleDeepAnalysis(openEntry, {
+                        forceRefresh: openEntryHasCompleteAnalysis || Boolean(deepAnalysisResult),
+                      })
+                    }
                     className="mt-2 text-xs underline hover:no-underline"
                   >
                     ลองใหม่อีกครั้ง
@@ -589,12 +726,9 @@ export default function SavedTextPage() {
                       การวิเคราะห์คำศัพท์และไวยากรณ์
                     </h3>
                     <button
-                      onClick={() => {
-                        setDeepAnalysisResult(null);
-                        setDeepAnalysisError(null);
-                        setDeepAnalysisSuccessTick(0);
-                      }}
-                      className="kotoba-btn focus-ring text-xs text-ink-soft dark:text-ink-dark/40 hover:text-ai-600 rounded px-1.5 py-0.5 flex items-center gap-1"
+                      disabled={deepAnalysisLoading}
+                      onClick={() => void handleDeepAnalysis(openEntry, { forceRefresh: true })}
+                      className="kotoba-btn focus-ring text-xs text-ink-soft dark:text-ink-dark/40 hover:text-ai-600 rounded px-1.5 py-0.5 flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       <Sparkles size={12} className="kotoba-icon-sparkle" /> วิเคราะห์ใหม่
                     </button>
@@ -605,6 +739,9 @@ export default function SavedTextPage() {
                     onAddFlashcard={handleDeepAnalysisAddFlashcard}
                     savedVocabulary={deepAnalysisSavedVocab}
                     savedFlashcard={deepAnalysisSavedCard}
+                    flashcardDuplicateNotice={Boolean(pendingModalDupCard)}
+                    onAddFlashcardAnyway={handleConfirmAddModalDuplicateCard}
+                    onDismissFlashcardDuplicate={() => setPendingModalDupCard(null)}
                   />
                 </div>
               )}
@@ -612,15 +749,27 @@ export default function SavedTextPage() {
               {/* Original ResultCard (existing vocab data) */}
               {!deepAnalysisResult && !deepAnalysisLoading && openEntryHasCompleteAnalysis && (
                 <div>
-                  <h3 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50 mb-2">
-                    ข้อมูลคำศัพท์ที่บันทึกไว้
-                  </h3>
+                  <div className="flex items-center justify-between mb-2">
+                    <h3 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50">
+                      ข้อมูลคำศัพท์ที่บันทึกไว้
+                    </h3>
+                    <button
+                      disabled={deepAnalysisLoading}
+                      onClick={() => void handleDeepAnalysis(openEntry, { forceRefresh: true })}
+                      className="kotoba-btn focus-ring text-xs text-ink-soft dark:text-ink-dark/40 hover:text-ai-600 rounded px-1.5 py-0.5 flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      <Sparkles size={12} className="kotoba-icon-sparkle" /> วิเคราะห์ใหม่
+                    </button>
+                  </div>
                   <ResultCard
                     result={openEntry.result}
                     onSaveVocabulary={handleDeepAnalysisSaveVocab}
                     onAddFlashcard={handleDeepAnalysisAddFlashcard}
                     savedVocabulary={deepAnalysisSavedVocab}
                     savedFlashcard={deepAnalysisSavedCard}
+                    flashcardDuplicateNotice={Boolean(pendingModalDupCard)}
+                    onAddFlashcardAnyway={handleConfirmAddModalDuplicateCard}
+                    onDismissFlashcardDuplicate={() => setPendingModalDupCard(null)}
                   />
                 </div>
               )}

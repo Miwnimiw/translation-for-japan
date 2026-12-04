@@ -12,7 +12,7 @@ import {
   Info,
 } from "lucide-react";
 import { SourceLanguage } from "@/lib/types";
-import { getSettings, saveSettings, clearAllData } from "@/lib/storage";
+import { getSettings, saveSettings, clearAllData, clearTranslationCache } from "@/lib/storage";
 import PersonalizationPanel from "./settings/PersonalizationPanel";
 import MotionSettings from "./settings/MotionSettings";
 
@@ -41,6 +41,8 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
   const [apiStatus, setApiStatus] = useState<ApiStatus>("checking");
   const [confirmClear, setConfirmClear] = useState(false);
   const [cleared, setCleared] = useState(false);
+  const [confirmClearCache, setConfirmClearCache] = useState(false);
+  const [cacheCleared, setCacheCleared] = useState(false);
 
   // Desktop (Electron) runtime & version state
   const [desktop, setDesktop] = useState<DesktopStatus | null>(null);
@@ -53,6 +55,7 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
 
   const statusAbortRef = useRef<AbortController | null>(null);
   const clearedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cacheClearedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isMountedRef = useRef(true);
 
   const checkStatus = useCallback(async () => {
@@ -107,6 +110,10 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
       if (clearedTimerRef.current) {
         clearTimeout(clearedTimerRef.current);
         clearedTimerRef.current = null;
+      }
+      if (cacheClearedTimerRef.current) {
+        clearTimeout(cacheClearedTimerRef.current);
+        cacheClearedTimerRef.current = null;
       }
     };
   }, [checkStatus]);
@@ -169,6 +176,17 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
     clearedTimerRef.current = setTimeout(() => {
       if (isMountedRef.current) setCleared(false);
       clearedTimerRef.current = null;
+    }, 2500);
+  }
+
+  function handleClearTranslationCache() {
+    clearTranslationCache();
+    setConfirmClearCache(false);
+    setCacheCleared(true);
+    if (cacheClearedTimerRef.current) clearTimeout(cacheClearedTimerRef.current);
+    cacheClearedTimerRef.current = setTimeout(() => {
+      if (isMountedRef.current) setCacheCleared(false);
+      cacheClearedTimerRef.current = null;
     }, 2500);
   }
 
@@ -449,6 +467,47 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
         <h2 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50 mb-3">
           Data
         </h2>
+        <div className="border border-line dark:border-line-dark rounded-lg p-4 mb-3">
+          <p className="text-sm text-ink dark:text-ink-dark">
+            แคชคำแปลบนเครื่อง
+          </p>
+          <p className="text-xs text-ink-soft dark:text-ink-dark/50 mt-1">
+            แคชนี้เก็บข้อความและผลคำแปลที่ผ่านมาไว้ในเครื่องนี้เท่านั้น เพื่อลดการใช้โควตาเมื่อแปลข้อความเดิมซ้ำ
+          </p>
+          {!confirmClearCache ? (
+            <button
+              type="button"
+              onClick={() => setConfirmClearCache(true)}
+              className="kotoba-btn focus-ring mt-3 text-sm font-medium text-ai-700 dark:text-ai-200 border border-ai-300 dark:border-ai-500 rounded px-4 py-2 hover:bg-ai-50 dark:hover:bg-ai-700/20"
+            >
+              ล้างแคชคำแปล
+            </button>
+          ) : (
+            <div className="kotoba-reveal mt-3 flex items-center gap-2 bg-ai-50/70 dark:bg-ai-700/20 rounded px-3 py-2.5">
+              <AlertTriangle size={15} className="text-ai-600 dark:text-ai-300 shrink-0" />
+              <span className="text-sm text-ink dark:text-ink-dark flex-1">
+                ยืนยันการล้างแคชคำแปล?
+              </span>
+              <button
+                type="button"
+                onClick={handleClearTranslationCache}
+                className="kotoba-btn focus-ring text-xs font-medium bg-ai-600 text-white rounded px-3 py-1.5 hover:bg-ai-700"
+              >
+                ยืนยัน
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmClearCache(false)}
+                className="kotoba-btn focus-ring text-xs text-ink-soft dark:text-ink-dark/60 rounded px-2 py-1.5"
+              >
+                ยกเลิก
+              </button>
+            </div>
+          )}
+          {cacheCleared && (
+            <p className="mt-2 text-xs text-ai-600 dark:text-ai-300">ล้างแคชคำแปลเรียบร้อยแล้ว</p>
+          )}
+        </div>
         <div className="border border-vermilion/30 rounded-lg p-4">
           <p className="text-sm text-ink dark:text-ink-dark">
             ล้างข้อมูลคำศัพท์ ข้อความที่บันทึก และ Flashcards ทั้งหมด

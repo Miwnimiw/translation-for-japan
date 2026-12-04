@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Copy, Check, BookmarkPlus, Layers, AlertTriangle } from "lucide-react";
+import { Copy, Check, BookmarkPlus, Layers, AlertTriangle, X } from "lucide-react";
 import { TranslationResult } from "@/lib/types";
 
 interface ResultCardProps {
@@ -10,6 +10,9 @@ interface ResultCardProps {
   onAddFlashcard?: () => void;
   savedVocabulary?: boolean;
   savedFlashcard?: boolean;
+  flashcardDuplicateNotice?: boolean;
+  onAddFlashcardAnyway?: () => void;
+  onDismissFlashcardDuplicate?: () => void;
 }
 
 function CopyButton({ text }: { text: string }) {
@@ -67,6 +70,9 @@ export default function ResultCard({
   onAddFlashcard,
   savedVocabulary,
   savedFlashcard,
+  flashcardDuplicateNotice,
+  onAddFlashcardAnyway,
+  onDismissFlashcardDuplicate,
 }: ResultCardProps) {
   const isJP = result.sourceLanguage === "Japanese";
 
@@ -150,6 +156,31 @@ export default function ResultCard({
             {savedFlashcard ? "Added to Flashcards" : "Add to Flashcards"}
           </button>
         </div>
+
+        {flashcardDuplicateNotice && onAddFlashcardAnyway && (
+          <div className="kotoba-reveal mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
+            <span className="text-ink dark:text-ink-dark">มีการ์ดคำนี้อยู่แล้ว</span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={onAddFlashcardAnyway}
+                className="kotoba-btn focus-ring rounded border border-vermilion/40 bg-paper dark:bg-paper-dark px-2.5 py-1 text-xs font-medium text-vermilion hover:bg-vermilion/10"
+              >
+                เพิ่มอยู่ดี
+              </button>
+              {onDismissFlashcardDuplicate && (
+                <button
+                  type="button"
+                  onClick={onDismissFlashcardDuplicate}
+                  aria-label="ปิดข้อความแจ้งเตือน"
+                  className="kotoba-btn focus-ring rounded p-1 text-ink-soft hover:text-ink dark:text-ink-dark/60 dark:hover:text-ink-dark"
+                >
+                  <X size={13} className="kotoba-icon-close" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {result.kanjiBreakdown && result.kanjiBreakdown.length > 0 && (

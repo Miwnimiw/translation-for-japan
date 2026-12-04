@@ -747,3 +747,202 @@ test("addFlashcard: dedupe without mutation, allowDuplicate override, homograph 
   assert.equal(forced.entry.id, "c-kyo-forced");
   assert.equal(storage.getFlashcards().length, 4);
 });
+
+// ─── Step 2: Pure Local Translation Lookup Tests (no localStorage / no window) ─
+
+const pureLookup = loadTsModule("lib/translation-lookup.ts");
+
+function makeSavedTextEntry(overrides = {}) {
+  return {
+    id: "saved-1",
+    originalText: "こんにちは",
+    reading: "こんにちは",
+    translatedSummary: "สวัสดี (จากคลัง)",
+    result: {
+      sourceLanguage: "Japanese",
+      word: "こんにちは",
+      reading: "こんにちは",
+      meaning: ["สวัสดี (จากคลัง)"],
+      explanation: "",
+      examples: [],
+      relatedWords: [],
+    },
+    sourceLanguage: "Japanese",
+    createdAt: "2026-12-04T01:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function makeCacheEntry(params, translatedText) {
+  const key = pureCache.buildTranslationCacheKey(params);
+  return {
+    key,
+    text: params.text,
+    translation: {
+      originalText: params.text,
+      reading: null,
+      translatedText,
+      sourceLanguage: params.sourceLanguage === "English" ? "English" : "Japanese",
+      targetLanguage: params.targetLanguage ?? "Thai",
+    },
+    sourceLanguage: params.sourceLanguage,
+    targetLanguage: params.targetLanguage ?? "Thai",
+    task: params.task ?? "translation",
+    context: params.context ?? [],
+    model: params.model ?? "",
+    promptVersion: params.promptVersion ?? pureCache.TRANSLATION_CACHE_PROMPT_VERSION,
+    createdAt: 1000,
+    lastUsedAt: 1000,
+  };
+}
+
+test("resolveLocalTranslationLookup: saved hit, cache hit, saved priority over cache, miss returns null", () => {
+  const savedEntry = makeSavedTextEntry();
+  const cachedMap = new Map();
+  const cacheParams = {
+    text: "こんにちは",
+    sourceLanguage: "Japanese",
+    targetLanguage: "Thai",
+    task: "translation",
+    context: [],
+  };
+  cachedMap.set(
+    pureCache.buildTranslationCacheKey(cacheParams),
+    makeCacheEntry(cacheParams, "สวัสดี (จากแคช)")
+  );
+
+  const getCached = (p) => cachedMap.get(pureCache.buildTranslationCacheKey(p)) ?? null;
+
+  // 1. Saved hit when only Saved Text exists
+  const savedOnly = pureLookup.resolveLocalTranslationLookup({
+    params: { text: "  こんにちは  ", sourceLanguage: "Japanese", task: "translation", context: [] },
+    savedTexts: [savedEntry],
+    getCached: () => null,
+  });
+  assert.equal(savedOnly?.source, "saved");
+  assert.equal(savedOnly?.data.translatedText, "สวัสดี (จากคลัง)");
+
+  // 2. Saved takes priority over cache when both exist and context is empty
+  const priorityHit = pureLookup.resolveLocalTranslationLookup({
+    params: cacheParams,
+    savedTexts: [savedEntry],
+    getCached,
+  });
+  assert.equal(priorityHit?.source, "saved");
+  assert.equal(priorityHit?.data.translatedText, "สวัสดี (จากคลัง)");
+
+  // 3. Cache hit when Saved Text does not match
+  const cacheHit = pureLookup.resolveLocalTranslationLookup({
+    params: cacheParams,
+    savedTexts: [],
+    getCached,
+  });
+  assert.equal(cacheHit?.source, "cache");
+  assert.equal(cacheHit?.data.translatedText, "สวัสดี (จากแคช)");
+
+  // 4. Miss returns null
+  const miss = pureLookup.resolveLocalTranslationLookup({
+    params: { text: "さようなら", sourceLanguage: "Japanese", task: "translation", context: [] },
+    savedTexts: [savedEntry],
+    getCached,
+  });
+  assert.equal(miss, null);
+});
+
+test("resolveLocalTranslationLookup: context present skips Saved Text and queries cache with context", () => {
+  const savedEntry = makeSavedTextEntry({
+    originalText: "大丈夫",
+    translatedSummary: "ไม่เป็นไร (จากคลัง)",
+  });
+  const ctxParams = {
+    text: "大丈夫",
+    sourceLanguage: "Japanese",
+    targetLanguage: "Thai",
+    task: "translation",
+    context: ["ケガはありませんか"],
+  };
+  const cachedCtxEntry = makeCacheEntry(ctxParams, "ไม่เป็นไรครับ ไม่ได้บาดเจ็บ (จากแคชพร้อมบริบท)");
+  const cacheKey = pureCache.buildTranslationCacheKey(ctxParams);
+
+  const hitWithCtx = pureLookup.resolveLocalTranslationLookup({
+    params: ctxParams,
+    savedTexts: [savedEntry],
+    getCached: (p) => (pureCache.buildTranslationCacheKey(p) === cacheKey ? cachedCtxEntry : null),
+  });
+  assert.equal(hitWithCtx?.source, "cache");
+  assert.equal(hitWithCtx?.data.translatedText, "ไม่เป็นไรครับ ไม่ได้บาดเจ็บ (จากแคชพร้อมบริบท)");
+
+  // If context is present and cache misses, it must NOT fall back to Saved Text
+  const missWithCtx = pureLookup.resolveLocalTranslationLookup({
+    params: {
+      ...ctxParams,
+      context: ["別の文脈"],
+    },
+    savedTexts: [savedEntry],
+    getCached: (p) => (pureCache.buildTranslationCacheKey(p) === cacheKey ? cachedCtxEntry : null),
+  });
+  assert.equal(missWithCtx, null);
+});
+
+test("resolveLocalTranslationLookup: sourceLanguage 'auto' probes auto -> Japanese -> English in order", () => {
+  const probedLanguages = [];
+  const englishParams = {
+    text: "Good morning",
+    sourceLanguage: "English",
+    targetLanguage: "Thai",
+    task: "translation",
+    context: [],
+  };
+  const englishEntry = makeCacheEntry(englishParams, "อรุณสวัสดิ์");
+  const englishKey = pureCache.buildTranslationCacheKey(englishParams);
+
+  const hit = pureLookup.resolveLocalTranslationLookup({
+    params: {
+      text: "Good morning",
+      sourceLanguage: "auto",
+      targetLanguage: "Thai",
+      task: "translation",
+      context: [],
+    },
+    savedTexts: [],
+    getCached: (p) => {
+      probedLanguages.push(p.sourceLanguage);
+      return pureCache.buildTranslationCacheKey(p) === englishKey ? englishEntry : null;
+    },
+  });
+
+  assert.deepEqual(probedLanguages, ["auto", "Japanese", "English"]);
+  assert.equal(hit?.source, "cache");
+  assert.equal(hit?.data.translatedText, "อรุณสวัสดิ์");
+});
+
+test("resolveLocalTranslationLookup: kana pairs (きよう / きょう) never match each other", () => {
+  const savedKiyou = makeSavedTextEntry({
+    originalText: "きよう",
+    translatedSummary: "คล่องแคล่ว",
+  });
+  const cacheKiyouParams = {
+    text: "きよう",
+    sourceLanguage: "Japanese",
+    targetLanguage: "Thai",
+    task: "translation",
+    context: [],
+  };
+  const cacheKiyouKey = pureCache.buildTranslationCacheKey(cacheKiyouParams);
+  const cacheKiyouEntry = makeCacheEntry(cacheKiyouParams, "คล่องแคล่ว (แคช)");
+
+  const queryKyou = pureLookup.resolveLocalTranslationLookup({
+    params: {
+      text: "きょう",
+      sourceLanguage: "Japanese",
+      targetLanguage: "Thai",
+      task: "translation",
+      context: [],
+    },
+    savedTexts: [savedKiyou],
+    getCached: (p) =>
+      pureCache.buildTranslationCacheKey(p) === cacheKiyouKey ? cacheKiyouEntry : null,
+  });
+
+  assert.equal(queryKyou, null);
+});

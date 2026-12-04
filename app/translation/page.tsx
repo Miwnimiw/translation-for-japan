@@ -11,6 +11,8 @@ import {
   Layers,
   Sparkles,
   ArrowRight,
+  RotateCcw,
+  X,
 } from "lucide-react";
 import ResultCard from "@/components/ResultCard";
 import SaveModal from "@/components/SaveModal";
@@ -30,16 +32,24 @@ import {
   getSettings,
   normalizeLookupText,
   hasCompleteDeepAnalysis,
-  findLocalTranslation,
   findLocalDeepAnalysis,
-  saveCachedTranslation,
+  getCachedTranslation,
+  setCachedTranslation,
+  TRANSLATION_CACHE_PROMPT_VERSION,
+  type TranslationCacheKeyParams,
 } from "@/lib/storage";
+import {
+  resolveLocalTranslationLookup,
+  type LocalTranslationSource,
+} from "@/lib/translation-lookup";
 import { generateId } from "@/lib/id";
 import {
   MAX_CONTEXT_SENTENCE_LENGTH,
   MAX_CONTEXT_SENTENCES,
   MAX_VOCABULARY_TEXT_LENGTH,
   TranslationData,
+  TranslationDataSchema,
+  VocabularyResultSchema,
   VOCABULARY_LENGTH_ERROR_MESSAGE,
 } from "@/lib/schemas";
 
@@ -61,15 +71,22 @@ export default function TranslationPage() {
 
   // Phase 1 Translation Data
   const [translation, setTranslation] = useState<TranslationData | null>(null);
+  const [translationSource, setTranslationSource] = useState<LocalTranslationSource | null>(null);
 
   // Phase 2 Vocabulary Explanation (optional deep dive)
   const [vocabResult, setVocabResult] = useState<TranslationResult | null>(null);
 
   const [copiedInput, setCopiedInput] = useState(false);
   const [copiedOutput, setCopiedOutput] = useState(false);
-  const [savedTextSuccess, setSavedTextSuccess] = useState(false);
+  const [savedTextFeedback, setSavedTextFeedback] = useState<
+    "created" | "updated-filled" | "updated-unchanged" | null
+  >(null);
   const [savedVocab, setSavedVocab] = useState(false);
   const [savedCard, setSavedCard] = useState(false);
+  const [pendingDupCard, setPendingDupCard] = useState<{
+    target: "translation" | "vocab";
+    card: FlashcardEntry;
+  } | null>(null);
   const [vocabSuccessTick, setVocabSuccessTick] = useState(0);
   const [showSaveModal, setShowSaveModal] = useState(false);
 
@@ -78,6 +95,9 @@ export default function TranslationPage() {
   const translateAbortControllerRef = useRef<AbortController | null>(null);
   const vocabRequestIdRef = useRef(0);
   const vocabAbortControllerRef = useRef<AbortController | null>(null);
+  const lastTranslateParamsRef = useRef<TranslationCacheKeyParams | null>(null);
+  const savedTextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const savedCardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isMountedRef = useRef(true);
   const hasUserSelectedLanguageRef = useRef(false);
 
@@ -94,6 +114,14 @@ export default function TranslationPage() {
       if (vocabAbortControllerRef.current) {
         vocabAbortControllerRef.current.abort();
         vocabAbortControllerRef.current = null;
+      }
+      if (savedTextTimerRef.current) {
+        clearTimeout(savedTextTimerRef.current);
+        savedTextTimerRef.current = null;
+      }
+      if (savedCardTimerRef.current) {
+        clearTimeout(savedCardTimerRef.current);
+        savedCardTimerRef.current = null;
       }
     };
   }, []);
@@ -156,6 +184,7 @@ export default function TranslationPage() {
 
   function handleClearSessionContext() {
     setSessionContext([]);
+    setPendingDupCard(null);
     if (typeof window !== "undefined") {
       try {
         window.sessionStorage.removeItem(SESSION_CONTEXT_KEY);
@@ -196,8 +225,13 @@ export default function TranslationPage() {
     return selected.trim() ? selected : text;
   }
 
-  async function runTranslate(input: string, forcedLang?: LangChoice) {
-    const trimmed = input.trim();
+  async function runTranslate(
+    input: string,
+    forcedLang?: LangChoice,
+    options?: { forceRefresh?: boolean; capturedParams?: TranslationCacheKeyParams }
+  ) {
+    const forceRefresh = Boolean(options?.forceRefresh);
+    const trimmed = (options?.capturedParams?.text ?? input).trim();
     if (!trimmed) {
       setError("กรุณาป้อนข้อความที่ต้องการแปลก่อน");
       return;
@@ -207,89 +241,111 @@ export default function TranslationPage() {
     cancelActiveVocabRequest();
     const requestId = ++translateRequestIdRef.current;
 
-    const langToUse = forcedLang || language;
+    const langToUse = options?.capturedParams?.sourceLanguage ?? forcedLang ?? language;
     setError(null);
     setLoadingVocab(false);
-    setSavedTextSuccess(false);
+    setSavedTextFeedback(null);
     setSavedVocab(false);
     setSavedCard(false);
+    setPendingDupCard(null);
     setVocabSuccessTick(0);
 
     const normalizedTrimmed = normalizeLookupText(trimmed);
-    const activeContext = contextMode
-      ? sessionContext
-          .filter((line) => normalizeLookupText(line) !== normalizedTrimmed)
-          .slice(-MAX_CONTEXT_SENTENCES)
-      : [];
+    const activeContext = options?.capturedParams
+      ? [...(options.capturedParams.context ?? [])]
+      : contextMode
+        ? sessionContext
+            .filter((line) => normalizeLookupText(line) !== normalizedTrimmed)
+            .slice(-MAX_CONTEXT_SENTENCES)
+        : [];
 
-    if (activeContext.length === 0) {
-      const localTranslation = findLocalTranslation(trimmed, langToUse);
-      if (localTranslation) {
-        const localDeep = findLocalDeepAnalysis(trimmed, localTranslation.sourceLanguage);
+    // Capture cache key params once before lookup/request for race safety.
+    const requestParams: TranslationCacheKeyParams = options?.capturedParams
+      ? { ...options.capturedParams, context: activeContext }
+      : {
+          text: trimmed,
+          sourceLanguage: langToUse,
+          targetLanguage: "Thai",
+          task: "translation",
+          context: activeContext,
+          model: "",
+          promptVersion: TRANSLATION_CACHE_PROMPT_VERSION,
+        };
+
+    if (!forceRefresh) {
+      const localHit = resolveLocalTranslationLookup({
+        params: requestParams,
+        savedTexts: getSavedTexts(),
+        getCached: getCachedTranslation,
+      });
+      if (localHit) {
+        const localDeep = findLocalDeepAnalysis(trimmed, localHit.data.sourceLanguage);
+        lastTranslateParamsRef.current = requestParams;
         setLoading(false);
         setLoadingLang(null);
-        setTranslation(localTranslation);
+        setTranslation(localHit.data);
+        setTranslationSource(localHit.source);
         setVocabResult(localDeep);
         appendSessionContext(trimmed);
         return;
       }
+      setTranslation(null);
+      setTranslationSource(null);
+      setVocabResult(null);
     }
 
     const controller = new AbortController();
     translateAbortControllerRef.current = controller;
 
     setLoading(true);
-    setLoadingLang(forcedLang || null);
-    setTranslation(null);
-    setVocabResult(null);
+    setLoadingLang(forceRefresh ? null : forcedLang || null);
 
     try {
       const res = await fetch("/api/translate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          text: trimmed,
-          sourceLanguage: langToUse,
-          targetLanguage: "Thai",
+          text: requestParams.text,
+          sourceLanguage: requestParams.sourceLanguage,
+          targetLanguage: requestParams.targetLanguage ?? "Thai",
           task: "translation",
           ...(activeContext.length > 0 ? { context: activeContext } : {}),
         }),
         signal: controller.signal,
       });
 
-      if (
-        !isMountedRef.current ||
-        requestId !== translateRequestIdRef.current ||
-        controller.signal.aborted
-      ) {
-        return;
-      }
-
-      if (res.status === 499) {
+      if (controller.signal.aborted || res.status === 499) {
         return;
       }
 
       const body = await res.json();
-      if (
-        !isMountedRef.current ||
-        requestId !== translateRequestIdRef.current ||
-        controller.signal.aborted
-      ) {
+      if (controller.signal.aborted) {
         return;
       }
 
-      if (!res.ok || !body.success) {
+      if (!res.ok || !body?.success) {
         const errorMsg =
           body?.error?.message || body?.error || "ไม่สามารถแปลข้อความได้ กรุณาลองใหม่อีกครั้ง";
         throw new Error(errorMsg);
       }
 
-      const translatedData = body.data as TranslationData;
-      if (activeContext.length === 0) {
-        saveCachedTranslation(translatedData);
+      const parsedData = TranslationDataSchema.safeParse(body.data);
+      if (!parsedData.success || !parsedData.data.translatedText.trim()) {
+        throw new Error("ข้อมูลคำแปลจากเซิร์ฟเวอร์ไม่ถูกต้อง");
       }
-      setTranslation(translatedData);
-      appendSessionContext(trimmed);
+
+      // Race-safe cache write using params captured before the request.
+      setCachedTranslation(requestParams, parsedData.data);
+
+      if (!isMountedRef.current || requestId !== translateRequestIdRef.current) {
+        return;
+      }
+
+      lastTranslateParamsRef.current = requestParams;
+      setTranslation(parsedData.data);
+      setTranslationSource(null);
+      setVocabResult(null);
+      appendSessionContext(requestParams.text);
     } catch (err) {
       if (
         isAbortError(err, controller) ||
@@ -308,6 +364,23 @@ export default function TranslationPage() {
         }
       }
     }
+  }
+
+  function handleRetranslate() {
+    if (!translation || loading) return;
+    const baseParams: TranslationCacheKeyParams = lastTranslateParamsRef.current ?? {
+      text: translation.originalText,
+      sourceLanguage: translation.sourceLanguage,
+      targetLanguage: "Thai",
+      task: "translation",
+      context: [],
+      model: "",
+      promptVersion: TRANSLATION_CACHE_PROMPT_VERSION,
+    };
+    void runTranslate(baseParams.text, baseParams.sourceLanguage, {
+      forceRefresh: true,
+      capturedParams: baseParams,
+    });
   }
 
   function handleTranslateJapan() {
@@ -361,6 +434,7 @@ export default function TranslationPage() {
 
     cancelActiveVocabRequest();
     const requestId = ++vocabRequestIdRef.current;
+    setPendingDupCard(null);
 
     if (targetText.length > MAX_VOCABULARY_TEXT_LENGTH) {
       setLoadingVocab(false);
@@ -369,6 +443,16 @@ export default function TranslationPage() {
     }
 
     const effectiveLanguage: LangChoice = translation?.sourceLanguage || language;
+    const vocabParams: TranslationCacheKeyParams = {
+      text: targetText,
+      sourceLanguage: effectiveLanguage,
+      targetLanguage: "Thai",
+      task: "vocabulary",
+      context: [],
+      model: "",
+      promptVersion: TRANSLATION_CACHE_PROMPT_VERSION,
+    };
+
     const localDeep = findLocalDeepAnalysis(targetText, effectiveLanguage);
     if (localDeep) {
       setLoadingVocab(false);
@@ -377,6 +461,33 @@ export default function TranslationPage() {
       setVocabSuccessTick((t) => t + 1);
       upgradeMatchingSavedTextWithDeepAnalysis(targetText, effectiveLanguage, localDeep);
       return;
+    }
+
+    const cachedHit = resolveLocalTranslationLookup({
+      params: vocabParams,
+      savedTexts: [],
+      getCached: getCachedTranslation,
+    });
+    if (cachedHit) {
+      const parsedCachedVocab = VocabularyResultSchema.safeParse(
+        cachedHit.data.vocabularyDetails
+      );
+      if (parsedCachedVocab.success) {
+        const cachedResult = {
+          ...parsedCachedVocab.data,
+          reading: parsedCachedVocab.data.reading ?? null,
+        } as TranslationResult;
+        setLoadingVocab(false);
+        setError(null);
+        setVocabResult(cachedResult);
+        setVocabSuccessTick((t) => t + 1);
+        upgradeMatchingSavedTextWithDeepAnalysis(
+          targetText,
+          effectiveLanguage,
+          cachedResult
+        );
+        return;
+      }
     }
 
     const controller = new AbortController();
@@ -389,43 +500,54 @@ export default function TranslationPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          text: targetText,
-          sourceLanguage: effectiveLanguage,
-          targetLanguage: "Thai",
+          text: vocabParams.text,
+          sourceLanguage: vocabParams.sourceLanguage,
+          targetLanguage: vocabParams.targetLanguage ?? "Thai",
           task: "vocabulary",
         }),
         signal: controller.signal,
       });
 
-      if (
-        !isMountedRef.current ||
-        requestId !== vocabRequestIdRef.current ||
-        controller.signal.aborted
-      ) {
-        return;
-      }
-
-      if (res.status === 499) {
+      if (controller.signal.aborted || res.status === 499) {
         return;
       }
 
       const body = await res.json();
-      if (
-        !isMountedRef.current ||
-        requestId !== vocabRequestIdRef.current ||
-        controller.signal.aborted
-      ) {
+      if (controller.signal.aborted) {
         return;
       }
 
-      if (!res.ok || !body.success) {
+      if (!res.ok || !body?.success) {
         throw new Error(body?.error?.message || "ไม่สามารถวิเคราะห์คำศัพท์ได้");
       }
 
-      const result = (body.data?.vocabularyDetails || body.result) as TranslationResult;
-      setVocabResult(result);
+      const parsedVocab = VocabularyResultSchema.safeParse(
+        body.data?.vocabularyDetails || body.result
+      );
+      if (!parsedVocab.success) {
+        throw new Error("ข้อมูลวิเคราะห์คำศัพท์จากเซิร์ฟเวอร์ไม่ถูกต้อง");
+      }
+
+      const parsedData = TranslationDataSchema.safeParse(body.data);
+      const vocabResultValue = {
+        ...parsedVocab.data,
+        reading: parsedVocab.data.reading ?? null,
+      } as TranslationResult;
+      if (parsedData.success) {
+        // Race-safe cache write using params captured before the request.
+        setCachedTranslation(vocabParams, {
+          ...parsedData.data,
+          vocabularyDetails: parsedVocab.data,
+        });
+      }
+
+      if (!isMountedRef.current || requestId !== vocabRequestIdRef.current) {
+        return;
+      }
+
+      setVocabResult(vocabResultValue);
       setVocabSuccessTick((t) => t + 1);
-      upgradeMatchingSavedTextWithDeepAnalysis(targetText, effectiveLanguage, result);
+      upgradeMatchingSavedTextWithDeepAnalysis(targetText, effectiveLanguage, vocabResultValue);
     } catch (err) {
       if (
         isAbortError(err, controller) ||
@@ -453,12 +575,15 @@ export default function TranslationPage() {
     setLoadingVocab(false);
     setText("");
     setTranslation(null);
+    setTranslationSource(null);
+    lastTranslateParamsRef.current = null;
     setVocabResult(null);
     setError(null);
     setShowSaveModal(false);
-    setSavedTextSuccess(false);
+    setSavedTextFeedback(null);
     setSavedVocab(false);
     setSavedCard(false);
+    setPendingDupCard(null);
     setVocabSuccessTick(0);
   }
 
@@ -490,51 +615,60 @@ export default function TranslationPage() {
 
   function handleSaveText() {
     if (!translation) return;
+    setPendingDupCard(null);
 
     const reading = translation.reading || vocabResult?.reading || null;
     const normalizedOriginal = normalizeLookupText(translation.originalText);
-    const existingSaved = getSavedTexts().find(
+    const existingBefore = getSavedTexts().find(
       (entry) =>
         normalizeLookupText(entry.originalText) === normalizedOriginal &&
         entry.sourceLanguage === translation.sourceLanguage
     );
 
-    const dummyResult: TranslationResult =
-      vocabResult ||
-      (existingSaved && hasCompleteDeepAnalysis(existingSaved.result)
-        ? existingSaved.result
-        : {
-            sourceLanguage: translation.sourceLanguage,
-            word: translation.originalText,
-            reading: reading,
-            meaning: [translation.translatedText],
-            explanation: "",
-            examples: [],
-            relatedWords: [],
-          });
-
-    if (existingSaved) {
-      updateSavedText(existingSaved.id, {
-        originalText: translation.originalText,
-        reading: reading || existingSaved.reading,
-        translatedSummary: translation.translatedText,
-        result: dummyResult,
-      });
-    } else {
-      const entry: SavedTextEntry = {
-        id: generateId("text"),
-        originalText: translation.originalText,
-        reading: reading,
-        translatedSummary: translation.translatedText,
-        result: dummyResult,
+    const entry: SavedTextEntry = {
+      id: generateId("text"),
+      originalText: translation.originalText,
+      reading,
+      translatedSummary: translation.translatedText,
+      result: vocabResult || {
         sourceLanguage: translation.sourceLanguage,
-        createdAt: new Date().toISOString(),
-      };
-      saveSavedText(entry);
+        word: translation.originalText,
+        reading,
+        meaning: [translation.translatedText],
+        explanation: "",
+        examples: [],
+        relatedWords: [],
+      },
+      sourceLanguage: translation.sourceLanguage,
+      createdAt: new Date().toISOString(),
+    };
+
+    const res = saveSavedText(entry);
+    let feedback: "created" | "updated-filled" | "updated-unchanged" = "created";
+    if (res.status === "updated") {
+      const changed =
+        !existingBefore ||
+        (existingBefore.reading ?? null) !== (res.entry.reading ?? null) ||
+        existingBefore.translatedSummary !== res.entry.translatedSummary ||
+        JSON.stringify(existingBefore.result) !== JSON.stringify(res.entry.result);
+      feedback = changed ? "updated-filled" : "updated-unchanged";
     }
 
-    setSavedTextSuccess(true);
-    setTimeout(() => setSavedTextSuccess(false), 2000);
+    setSavedTextFeedback(feedback);
+    if (savedTextTimerRef.current) clearTimeout(savedTextTimerRef.current);
+    savedTextTimerRef.current = setTimeout(() => {
+      if (isMountedRef.current) setSavedTextFeedback(null);
+      savedTextTimerRef.current = null;
+    }, 3000);
+  }
+
+  function markTranslationCardAdded() {
+    setSavedCard(true);
+    if (savedCardTimerRef.current) clearTimeout(savedCardTimerRef.current);
+    savedCardTimerRef.current = setTimeout(() => {
+      if (isMountedRef.current) setSavedCard(false);
+      savedCardTimerRef.current = null;
+    }, 2000);
   }
 
   function vocabularyFromTranslation(t: TranslationData): VocabularyEntry {
@@ -569,13 +703,20 @@ export default function TranslationPage() {
       reviewStatus: "new",
     };
 
-    addFlashcard(card);
-    setSavedCard(true);
-    setTimeout(() => setSavedCard(false), 2000);
+    const res = addFlashcard(card);
+    if (res.duplicate) {
+      setShowSaveModal(false);
+      setPendingDupCard({ target: "translation", card });
+      return;
+    }
+
+    setPendingDupCard(null);
+    markTranslationCardAdded();
   }
 
   function handleSaveVocabResult() {
     if (!vocabResult) return;
+    setPendingDupCard(null);
     saveVocabulary({
       id: generateId("vocab"),
       sourceLanguage: vocabResult.sourceLanguage,
@@ -612,7 +753,7 @@ export default function TranslationPage() {
       createdAt: new Date().toISOString(),
     });
 
-    addFlashcard({
+    const card: FlashcardEntry = {
       id: generateId("card"),
       vocabularyId: savedVocabEntry.id,
       word: vocabResult.word,
@@ -623,9 +764,29 @@ export default function TranslationPage() {
       language: vocabResult.sourceLanguage,
       createdAt: new Date().toISOString(),
       reviewStatus: "new",
-    });
+    };
+
+    const res = addFlashcard(card);
     setSavedVocab(true);
+    if (res.duplicate) {
+      setPendingDupCard({ target: "vocab", card });
+      return;
+    }
+
+    setPendingDupCard(null);
     setSavedCard(true);
+  }
+
+  function handleConfirmAddDuplicateCard() {
+    if (!pendingDupCard) return;
+    const { target, card } = pendingDupCard;
+    addFlashcard(card, { allowDuplicate: true });
+    setPendingDupCard(null);
+    if (target === "translation") {
+      markTranslationCardAdded();
+    } else {
+      setSavedCard(true);
+    }
   }
 
   return (
@@ -646,6 +807,7 @@ export default function TranslationPage() {
               onClick={() => {
                 hasUserSelectedLanguageRef.current = true;
                 setLanguage(lang);
+                setPendingDupCard(null);
               }}
               className={`kotoba-btn focus-ring text-xs font-medium rounded-full px-3.5 py-1.5 border ${
                 language === lang
@@ -768,8 +930,8 @@ export default function TranslationPage() {
       {translation && (
         <div className="kotoba-reveal mt-6 border border-line dark:border-line-dark rounded-lg bg-paper dark:bg-paper-dark overflow-hidden">
           {/* Header Bar */}
-          <div className="flex items-center justify-between px-5 py-3 border-b border-line dark:border-line-dark bg-ai-50/50 dark:bg-ai-700/10">
-            <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 border-b border-line dark:border-line-dark bg-ai-50/50 dark:bg-ai-700/10">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs uppercase tracking-wide font-medium text-ai-700 dark:text-ai-300">
                 {translation.sourceLanguage}
               </span>
@@ -777,8 +939,28 @@ export default function TranslationPage() {
               <span className="text-xs uppercase tracking-wide font-medium text-ai-700 dark:text-ai-300">
                 {translation.targetLanguage}
               </span>
+              {translationSource && (
+                <span className="inline-flex items-center rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 px-2 py-0.5 text-[11px] font-medium">
+                  {translationSource === "saved" ? "จากคลังที่บันทึกไว้" : "จากแคช (0 Token)"}
+                </span>
+              )}
             </div>
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1.5">
+              {translationSource && (
+                <button
+                  type="button"
+                  onClick={handleRetranslate}
+                  disabled={loading}
+                  className="kotoba-btn focus-ring inline-flex items-center gap-1 text-xs font-medium text-ai-700 dark:text-ai-200 border border-ai-300 dark:border-ai-500 rounded px-2.5 py-1 hover:bg-ai-50 dark:hover:bg-ai-700/20 disabled:opacity-50"
+                >
+                  {loading ? (
+                    <Loader2 size={12} className="animate-spin" />
+                  ) : (
+                    <RotateCcw size={12} />
+                  )}
+                  แปลใหม่
+                </button>
+              )}
               <button
                 onClick={handleCopyOutput}
                 className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs text-ink-soft dark:text-ink-dark/60 hover:text-ai-600 dark:hover:text-ai-300 rounded px-2.5 py-1"
@@ -829,14 +1011,20 @@ export default function TranslationPage() {
               <button
                 onClick={handleSaveText}
                 className={`kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium rounded border border-ai-300 dark:border-ai-500 text-ai-700 dark:text-ai-100 px-3.5 py-2 hover:bg-ai-50 dark:hover:bg-ai-700/20 ${
-                  savedTextSuccess ? "kotoba-feedback-pop bg-ai-50 dark:bg-ai-700/20" : ""
+                  savedTextFeedback ? "kotoba-feedback-pop bg-ai-50 dark:bg-ai-700/20" : ""
                 }`}
               >
                 <BookmarkPlus
                   size={14}
-                  className={savedTextSuccess ? "kotoba-icon-success-pop" : "kotoba-icon-bookmark"}
+                  className={savedTextFeedback ? "kotoba-icon-success-pop" : "kotoba-icon-bookmark"}
                 />
-                {savedTextSuccess ? "บันทึกข้อความแล้ว ✓" : "บันทึกข้อความ (Save Text)"}
+                {savedTextFeedback === "created"
+                  ? "บันทึกข้อความแล้ว ✓"
+                  : savedTextFeedback === "updated-filled"
+                    ? "มีข้อความนี้อยู่แล้ว (อัปเดตข้อมูลที่ขาดให้แล้ว)"
+                    : savedTextFeedback === "updated-unchanged"
+                      ? "มีข้อความนี้อยู่ในคลังแล้ว"
+                      : "บันทึกข้อความ (Save Text)"}
               </button>
 
               <button
@@ -873,6 +1061,29 @@ export default function TranslationPage() {
                   : "วิเคราะห์คำศัพท์และไวยากรณ์เชิงลึก"}
               </button>
             </div>
+
+            {pendingDupCard?.target === "translation" && (
+              <div className="kotoba-reveal flex flex-wrap items-center justify-between gap-2 text-xs rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-amber-800 dark:text-amber-200">
+                <span>มีการ์ดคำนี้อยู่แล้ว</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleConfirmAddDuplicateCard}
+                    className="kotoba-btn focus-ring text-xs font-medium rounded border border-amber-600/40 px-2.5 py-1 hover:bg-amber-500/15"
+                  >
+                    เพิ่มอยู่ดี
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingDupCard(null)}
+                    aria-label="ปิดการแจ้งเตือน"
+                    className="kotoba-btn focus-ring p-1 rounded hover:bg-amber-500/15"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -891,6 +1102,9 @@ export default function TranslationPage() {
             onAddFlashcard={handleAddFlashcardFromVocabResult}
             savedVocabulary={savedVocab}
             savedFlashcard={savedCard}
+            flashcardDuplicateNotice={pendingDupCard?.target === "vocab"}
+            onAddFlashcardAnyway={handleConfirmAddDuplicateCard}
+            onDismissFlashcardDuplicate={() => setPendingDupCard(null)}
           />
         </div>
       )}

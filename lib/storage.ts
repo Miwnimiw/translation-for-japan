@@ -7,7 +7,6 @@ import {
   TranslationResult,
   VocabularyEntry,
 } from "./types";
-import { TranslationData } from "./schemas";
 import {
   CachedTranslationValue,
   TRANSLATION_CACHE_MAX_ENTRIES,
@@ -129,52 +128,6 @@ function isSyntheticTranslationVocabStub(entry: StoredVocabularyEntry): boolean 
       entry.usageNote
   );
   return isStubExplanation && !hasRichFields;
-}
-
-export function findLocalTranslation(
-  text: string,
-  sourceLanguage?: SourceLanguage | "auto"
-): TranslationData | null {
-  const normalized = normalizeLookupText(text);
-  if (!normalized) return null;
-
-  const entry = getSavedTexts().find(
-    (t) =>
-      normalizeLookupText(t.originalText) === normalized &&
-      typeof t.translatedSummary === "string" &&
-      t.translatedSummary.trim().length > 0 &&
-      isLanguageCompatible(t.sourceLanguage, sourceLanguage)
-  );
-
-  if (entry) {
-    return {
-      originalText: entry.originalText,
-      reading: entry.reading ?? entry.result?.reading ?? null,
-      translatedText: entry.translatedSummary,
-      sourceLanguage: entry.sourceLanguage,
-      targetLanguage: "Thai",
-    };
-  }
-
-  const candidateLanguages: Array<SourceLanguage | "auto"> =
-    sourceLanguage === "Japanese" || sourceLanguage === "English"
-      ? [sourceLanguage]
-      : ["auto", "Japanese", "English"];
-
-  for (const candidateLang of candidateLanguages) {
-    const hit = getCachedTranslation({
-      text,
-      sourceLanguage: candidateLang,
-      targetLanguage: "Thai",
-      task: "translation",
-      context: [],
-    });
-    if (hit) {
-      return hit.translation;
-    }
-  }
-
-  return null;
 }
 
 // ---------- Persistent Local Translation Cache ----------

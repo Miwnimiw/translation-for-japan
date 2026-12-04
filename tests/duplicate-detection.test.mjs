@@ -416,9 +416,10 @@ test("Translation cache localStorage robustness: corrupt JSON, old-shape drop, >
     return raw ? JSON.parse(raw) : [];
   };
 
-  // Legacy wrappers must be removed
+  // Legacy wrappers & obsolete findLocalTranslation must be removed
   assert.equal(storage.getCachedTranslations, undefined);
   assert.equal(storage.saveCachedTranslation, undefined);
+  assert.equal(storage.findLocalTranslation, undefined);
 
   // 1. Corrupt JSON -> no throw, cache miss
   mockWin.localStorage.setItem("kotoba.translationCache.v1", "{bad-json!!");
@@ -507,7 +508,7 @@ test("Translation cache localStorage robustness: corrupt JSON, old-shape drop, >
   assert.equal(vocabHit?.translation.translatedText, "กิน (อัปเดต)");
   assert.equal(vocabHit?.translation.vocabularyDetails?.explanation, "คำกริยากลุ่ม 2 ฉบับปรับปรุง");
 
-  // 5. Canonical setCachedTranslation + findLocalTranslation compatibility (including "auto")
+  // 5. Canonical setCachedTranslation + resolveLocalTranslationLookup round-trip (including "auto")
   storage.setCachedTranslation(
     {
       text: "こんにちは　世界",
@@ -524,8 +525,30 @@ test("Translation cache localStorage robustness: corrupt JSON, old-shape drop, >
       targetLanguage: "Thai",
     }
   );
-  assert.equal(storage.findLocalTranslation("  こんにちは 世界  ", "Japanese")?.translatedText, "สวัสดีโลก");
-  assert.equal(storage.findLocalTranslation("こんにちは 世界", "auto")?.translatedText, "สวัสดีโลก");
+  assert.equal(
+    storage.getCachedTranslation({
+      text: "  こんにちは 世界  ",
+      sourceLanguage: "Japanese",
+      targetLanguage: "Thai",
+      task: "translation",
+      context: [],
+    })?.translation.translatedText,
+    "สวัสดีโลก"
+  );
+  assert.equal(
+    pureLookup.resolveLocalTranslationLookup({
+      params: {
+        text: "こんにちは 世界",
+        sourceLanguage: "auto",
+        targetLanguage: "Thai",
+        task: "translation",
+        context: [],
+      },
+      savedTexts: [],
+      getCached: (p) => storage.getCachedTranslation(p),
+    })?.data.translatedText,
+    "สวัสดีโลก"
+  );
 
   // 6. QuotaExceededError on setItem -> shrinks cache and retries once without throwing
   storage.setCachedTranslation(
@@ -908,7 +931,53 @@ test("resolveLocalTranslationLookup: context present skips Saved Text and querie
   assert.equal(missWithCtx, null);
 });
 
-test("resolveLocalTranslationLookup: sourceLanguage 'auto' probes Japanese -> English -> auto (resolved languages before legacy 'auto')", () => {
+test("resolveCacheWriteParams: resolves 'auto' to response.sourceLanguage, keeps explicit language, never mutates input", () => {
+  const autoJpInput = Object.freeze({
+    text: "こんにちは",
+    sourceLanguage: "auto",
+    targetLanguage: "Thai",
+    task: "translation",
+    context: ["前の文"],
+    model: "",
+    promptVersion: pureCache.TRANSLATION_CACHE_PROMPT_VERSION,
+  });
+  const resolvedJp = pureLookup.resolveCacheWriteParams(autoJpInput, {
+    sourceLanguage: "Japanese",
+  });
+  assert.equal(resolvedJp.sourceLanguage, "Japanese");
+  assert.equal(autoJpInput.sourceLanguage, "auto");
+  assert.notEqual(resolvedJp, autoJpInput);
+  assert.deepEqual(resolvedJp.context, ["前の文"]);
+
+  const autoEnInput = Object.freeze({
+    text: "Hello",
+    sourceLanguage: "auto",
+    targetLanguage: "Thai",
+    task: "vocabulary",
+    context: [],
+  });
+  const resolvedEn = pureLookup.resolveCacheWriteParams(autoEnInput, {
+    sourceLanguage: "English",
+  });
+  assert.equal(resolvedEn.sourceLanguage, "English");
+  assert.equal(autoEnInput.sourceLanguage, "auto");
+
+  // Explicit language must remain unchanged even if response reports another language
+  const explicitJpInput = Object.freeze({
+    text: "Hello",
+    sourceLanguage: "Japanese",
+    targetLanguage: "Thai",
+    task: "translation",
+    context: [],
+  });
+  const keptJp = pureLookup.resolveCacheWriteParams(explicitJpInput, {
+    sourceLanguage: "English",
+  });
+  assert.equal(keptJp.sourceLanguage, "Japanese");
+  assert.notEqual(keptJp, explicitJpInput);
+});
+
+test("resolveLocalTranslationLookup: sourceLanguage 'auto' probes Japanese -> English -> auto in exact order", () => {
   const probedLanguages = [];
   const englishParams = {
     text: "Good morning",
@@ -957,9 +1026,9 @@ test("resolveLocalTranslationLookup: sourceLanguage 'auto' probes Japanese -> En
   });
   assert.equal(miss, null);
   assert.deepEqual(missProbes, ["Japanese", "English", "auto"]);
+});
 
-  // When both a newer resolved-language entry AND an older legacy 'auto' entry exist,
-  // the resolved-language entry MUST win over the older 'auto' entry.
+test("resolveLocalTranslationLookup: resolved-language entry beats legacy 'auto' entry", () => {
   const jpParams = {
     text: "こんにちは",
     sourceLanguage: "Japanese",
@@ -983,45 +1052,63 @@ test("resolveLocalTranslationLookup: sourceLanguage 'auto' probes Japanese -> En
   });
   assert.equal(resolvedWins?.source, "cache");
   assert.equal(resolvedWins?.data.translatedText, "สวัสดี (แคชใหม่ Japanese)");
+});
 
-  // Fallback to legacy 'auto' entry still works when no resolved-language entry exists.
-  cacheMap.delete(pureCache.buildTranslationCacheKey(jpParams));
+test("resolveLocalTranslationLookup: legacy 'auto' entry still found as last resort", () => {
+  const legacyAutoParams = {
+    text: "こんにちは",
+    sourceLanguage: "auto",
+    targetLanguage: "Thai",
+    task: "translation",
+    context: [],
+  };
+  const legacyKey = pureCache.buildTranslationCacheKey(legacyAutoParams);
+  const legacyEntry = makeCacheEntry(legacyAutoParams, "สวัสดี (แคชเก่า auto)");
+
   const legacyFallback = pureLookup.resolveLocalTranslationLookup({
     params: legacyAutoParams,
     savedTexts: [],
-    getCached: (p) => cacheMap.get(pureCache.buildTranslationCacheKey(p)) ?? null,
+    getCached: (p) => (pureCache.buildTranslationCacheKey(p) === legacyKey ? legacyEntry : null),
   });
   assert.equal(legacyFallback?.source, "cache");
   assert.equal(legacyFallback?.data.translatedText, "สวัสดี (แคชเก่า auto)");
 });
 
-test("resolveLocalTranslationLookup: kana pairs (きよう / きょう) never match each other", () => {
-  const savedKiyou = makeSavedTextEntry({
-    originalText: "きよう",
-    translatedSummary: "คล่องแคล่ว",
-  });
-  const cacheKiyouParams = {
-    text: "きよう",
-    sourceLanguage: "Japanese",
-    targetLanguage: "Thai",
-    task: "translation",
-    context: [],
-  };
-  const cacheKiyouKey = pureCache.buildTranslationCacheKey(cacheKiyouParams);
-  const cacheKiyouEntry = makeCacheEntry(cacheKiyouParams, "คล่องแคล่ว (แคช)");
+test("resolveLocalTranslationLookup: kana pairs (きよう/きょう, つ/っ, ひよう/ひょう) stay distinct", () => {
+  const pairs = [
+    ["きよう", "きょう"],
+    ["つ", "っ"],
+    ["ひよう", "ひょう"],
+  ];
 
-  const queryKyou = pureLookup.resolveLocalTranslationLookup({
-    params: {
-      text: "きょう",
+  for (const [stored, queried] of pairs) {
+    const savedEntry = makeSavedTextEntry({
+      originalText: stored,
+      translatedSummary: `meaning-${stored}`,
+    });
+    const cacheParams = {
+      text: stored,
       sourceLanguage: "Japanese",
       targetLanguage: "Thai",
       task: "translation",
       context: [],
-    },
-    savedTexts: [savedKiyou],
-    getCached: (p) =>
-      pureCache.buildTranslationCacheKey(p) === cacheKiyouKey ? cacheKiyouEntry : null,
-  });
+    };
+    const cacheKey = pureCache.buildTranslationCacheKey(cacheParams);
+    const cacheEntry = makeCacheEntry(cacheParams, `cached-${stored}`);
 
-  assert.equal(queryKyou, null);
+    const queryResult = pureLookup.resolveLocalTranslationLookup({
+      params: {
+        text: queried,
+        sourceLanguage: "Japanese",
+        targetLanguage: "Thai",
+        task: "translation",
+        context: [],
+      },
+      savedTexts: [savedEntry],
+      getCached: (p) =>
+        pureCache.buildTranslationCacheKey(p) === cacheKey ? cacheEntry : null,
+    });
+
+    assert.equal(queryResult, null, `Expected ${queried} NOT to match ${stored}`);
+  }
 });

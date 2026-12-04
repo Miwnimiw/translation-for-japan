@@ -39,6 +39,7 @@ import {
   type TranslationCacheKeyParams,
 } from "@/lib/storage";
 import {
+  resolveCacheWriteParams,
   resolveLocalTranslationLookup,
   type LocalTranslationSource,
 } from "@/lib/translation-lookup";
@@ -335,11 +336,8 @@ export default function TranslationPage() {
       }
 
       // Race-safe cache write using params captured before the request,
-      // resolving "auto" to the detected language so auto & explicit lookups share one key.
-      const cacheWriteParams: TranslationCacheKeyParams =
-        requestParams.sourceLanguage === "auto"
-          ? { ...requestParams, sourceLanguage: parsedData.data.sourceLanguage }
-          : requestParams;
+      // resolving "auto" to the detected language via pure helper.
+      const cacheWriteParams = resolveCacheWriteParams(requestParams, parsedData.data);
       setCachedTranslation(cacheWriteParams, parsedData.data);
 
       if (!isMountedRef.current || requestId !== translateRequestIdRef.current) {
@@ -540,11 +538,8 @@ export default function TranslationPage() {
       } as TranslationResult;
       if (parsedData.success) {
         // Race-safe cache write using params captured before the request,
-        // resolving "auto" to the detected language.
-        const vocabCacheWriteParams: TranslationCacheKeyParams =
-          vocabParams.sourceLanguage === "auto"
-            ? { ...vocabParams, sourceLanguage: parsedVocab.data.sourceLanguage }
-            : vocabParams;
+        // resolving "auto" to the detected language via pure helper.
+        const vocabCacheWriteParams = resolveCacheWriteParams(vocabParams, parsedVocab.data);
         setCachedTranslation(vocabCacheWriteParams, {
           ...parsedData.data,
           vocabularyDetails: parsedVocab.data,

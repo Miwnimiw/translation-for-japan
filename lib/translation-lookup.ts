@@ -31,6 +31,28 @@ function isLanguageMatch(
 }
 
 /**
+ * Builds the cache-write key params from pre-request captured params and the
+ * schema-validated API response:
+ * - If `params.sourceLanguage === "auto"`, resolves to `response.sourceLanguage`
+ *   so auto and explicit-language lookups share one canonical entry.
+ * - If `params.sourceLanguage` is already explicit ("Japanese" | "English"),
+ *   returns a shallow copy with `sourceLanguage` unchanged.
+ * - Never mutates `params`.
+ */
+export function resolveCacheWriteParams(
+  params: TranslationCacheKeyParams,
+  response: Pick<TranslationData, "sourceLanguage">
+): TranslationCacheKeyParams {
+  if (params.sourceLanguage === "auto") {
+    return {
+      ...params,
+      sourceLanguage: response.sourceLanguage,
+    };
+  }
+  return { ...params };
+}
+
+/**
  * Resolves local translation hits in deterministic order:
  * 1. Saved Text library (only when task === "translation" and context is empty).
  * 2. Persistent translation cache via injected `getCached(params)` (probing Japanese -> English -> auto when sourceLanguage === "auto").

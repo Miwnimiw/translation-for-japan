@@ -33,6 +33,7 @@ import {
   type TranslationCacheKeyParams,
 } from "@/lib/storage";
 import {
+  resolveCacheWriteParams,
   resolveLocalTranslationLookup,
   type LocalTranslationSource,
 } from "@/lib/translation-lookup";
@@ -394,9 +395,12 @@ export default function OcrPage() {
       }
       trackJobId(handledElectronOcrJobIds, job.id);
 
-      if (activeElectronJobIdRef.current === job.id || job.status !== "cancelled") {
+      const wasActiveElectronJob = activeElectronJobIdRef.current === job.id;
+      if (wasActiveElectronJob || job.status !== "cancelled") {
         activeElectronJobIdRef.current = null;
-        setIsOcrLoading(false);
+        if (wasActiveElectronJob || !ocrAbortControllerRef.current) {
+          setIsOcrLoading(false);
+        }
       }
 
       if (job.status === "done") {
@@ -411,6 +415,7 @@ export default function OcrPage() {
           ocrAbortControllerRef.current.abort();
           ocrAbortControllerRef.current = null;
         }
+        setIsOcrLoading(false);
         setOcrError(null);
         resetDirectTranslationState();
         setText(extracted);
@@ -454,7 +459,9 @@ export default function OcrPage() {
     const offError = api.onCaptureError((message) => {
       if (!isMountedRef.current) return;
       activeElectronJobIdRef.current = null;
-      setIsOcrLoading(false);
+      if (!ocrAbortControllerRef.current) {
+        setIsOcrLoading(false);
+      }
       setOcrError(`จับภาพหน้าจอไม่สำเร็จ: ${message}`);
     });
 
@@ -848,11 +855,8 @@ export default function OcrPage() {
       }
 
       // Race-safe cache write using params captured before the request,
-      // resolving "auto" to the detected language so auto & explicit lookups share one key.
-      const cacheWriteParams: TranslationCacheKeyParams =
-        requestParams.sourceLanguage === "auto"
-          ? { ...requestParams, sourceLanguage: parsedData.data.sourceLanguage }
-          : requestParams;
+      // resolving "auto" to the detected language via pure helper.
+      const cacheWriteParams = resolveCacheWriteParams(requestParams, parsedData.data);
       setCachedTranslation(cacheWriteParams, parsedData.data);
 
       if (!isMountedRef.current || requestId !== directTranslateRequestIdRef.current) {

@@ -1177,6 +1177,18 @@ function setupIPC() {
             return null;
         return ocrJobManager.rereadWithGemini();
     });
+    // Renderer → Main: clear only this app's own persistent OCR cache file (no paths/args accepted)
+    electron_1.ipcMain.handle("clear-ocr-cache", (event) => {
+        if (!fromApp(event))
+            return { ok: false, error: "Unauthorized" };
+        try {
+            const ok = ocrDiskCache.clear();
+            return ok ? { ok: true } : { ok: false, error: "ไม่สามารถล้างแคชภาพ OCR ได้" };
+        }
+        catch {
+            return { ok: false, error: "ไม่สามารถล้างแคชภาพ OCR ได้" };
+        }
+    });
     // Renderer → Main: Windows WinRT OCR availability & installed language packs
     electron_1.ipcMain.handle("get-windows-ocr-status", async (event) => {
         if (!fromApp(event))

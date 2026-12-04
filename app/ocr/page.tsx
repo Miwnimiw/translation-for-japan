@@ -374,6 +374,9 @@ export default function OcrPage() {
           api.notifyOcrPerf?.("renderer_attached");
         }
         activeElectronJobIdRef.current = job.id;
+        setLastElectronJobMeta((prev) =>
+          prev ? { ...prev, fromCache: false, cacheMatchType: undefined } : prev
+        );
         setIsOcrLoading(true);
         setOcrError(null);
         return;

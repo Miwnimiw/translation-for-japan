@@ -1467,3 +1467,32 @@ test("Stage 3 channel order & parity: asymmetric Red vs Blue proves BGRA/RGBA lu
   const mislabeledBlank = imageHash.detectBlankFromPixels(imgBgra, "rgba", 60, 30);
   assert.equal(mislabeledBlank.medianLuminance, 76);
 });
+
+test("Stage 4 clearOcrCache isolation: deletes only ocr-cache.json and leaves sibling userData files intact", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kotoba-ocrcache-clear-"));
+  const cacheFile = path.join(tmpDir, "ocr-cache.json");
+  const siblingSettings = path.join(tmpDir, "settings.json");
+
+  try {
+    fs.writeFileSync(siblingSettings, JSON.stringify({ defaultLanguage: "Japanese" }), "utf-8");
+    const cache = ocrCacheMod.createPersistentOcrCache({ filePath: cacheFile });
+    cache.store({
+      sha256: "sha_clear_test",
+      width: 300,
+      height: 80,
+      text: "テスト",
+      engine: "gemini",
+      language: "Japanese",
+      route: "normal",
+      modelVersion: "gemini-ocr-v3",
+    });
+    assert.equal(fs.existsSync(cacheFile), true);
+    assert.equal(cache.clear(), true);
+    assert.equal(cache.size(), 0);
+    assert.equal(fs.existsSync(cacheFile), false);
+    assert.equal(fs.existsSync(siblingSettings), true);
+    assert.equal(JSON.parse(fs.readFileSync(siblingSettings, "utf-8")).defaultLanguage, "Japanese");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

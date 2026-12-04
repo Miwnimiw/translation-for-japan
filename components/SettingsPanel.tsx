@@ -43,6 +43,10 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
   const [cleared, setCleared] = useState(false);
   const [confirmClearCache, setConfirmClearCache] = useState(false);
   const [cacheCleared, setCacheCleared] = useState(false);
+  const [canClearOcrCache, setCanClearOcrCache] = useState(false);
+  const [confirmClearOcrCache, setConfirmClearOcrCache] = useState(false);
+  const [clearingOcrCache, setClearingOcrCache] = useState(false);
+  const [ocrCacheMessage, setOcrCacheMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Desktop (Electron) runtime & version state
   const [desktop, setDesktop] = useState<DesktopStatus | null>(null);
@@ -56,6 +60,7 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
   const statusAbortRef = useRef<AbortController | null>(null);
   const clearedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cacheClearedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const ocrCacheMsgTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isMountedRef = useRef(true);
 
   const checkStatus = useCallback(async () => {
@@ -82,6 +87,7 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
   useEffect(() => {
     isMountedRef.current = true;
     setDefaultLanguage(getSettings().defaultLanguage);
+    setCanClearOcrCache(typeof window !== "undefined" && typeof window.electronAPI?.clearOcrCache === "function");
     checkStatus();
 
     window.electronAPI?.getAppVersion().then((v) => {
@@ -114,6 +120,10 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
       if (cacheClearedTimerRef.current) {
         clearTimeout(cacheClearedTimerRef.current);
         cacheClearedTimerRef.current = null;
+      }
+      if (ocrCacheMsgTimerRef.current) {
+        clearTimeout(ocrCacheMsgTimerRef.current);
+        ocrCacheMsgTimerRef.current = null;
       }
     };
   }, [checkStatus]);
@@ -188,6 +198,35 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
       if (isMountedRef.current) setCacheCleared(false);
       cacheClearedTimerRef.current = null;
     }, 2500);
+  }
+
+  async function handleClearOcrCache() {
+    if (!window.electronAPI?.clearOcrCache || clearingOcrCache) return;
+    setClearingOcrCache(true);
+    setOcrCacheMessage(null);
+    try {
+      const res = await window.electronAPI.clearOcrCache();
+      if (!isMountedRef.current) return;
+      setConfirmClearOcrCache(false);
+      setOcrCacheMessage(
+        res?.ok
+          ? { ok: true, text: "ล้างแคชภาพ OCR เรียบร้อยแล้ว" }
+          : { ok: false, text: res?.error || "ล้างแคชภาพ OCR ไม่สำเร็จ" }
+      );
+    } catch {
+      if (!isMountedRef.current) return;
+      setConfirmClearOcrCache(false);
+      setOcrCacheMessage({ ok: false, text: "ล้างแคชภาพ OCR ไม่สำเร็จ" });
+    } finally {
+      if (isMountedRef.current) {
+        setClearingOcrCache(false);
+        if (ocrCacheMsgTimerRef.current) clearTimeout(ocrCacheMsgTimerRef.current);
+        ocrCacheMsgTimerRef.current = setTimeout(() => {
+          if (isMountedRef.current) setOcrCacheMessage(null);
+          ocrCacheMsgTimerRef.current = null;
+        }, 2500);
+      }
+    }
   }
 
   const sectionSpacing = mode === "popup" ? "mb-6" : "mb-8";
@@ -508,6 +547,57 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
             <p className="mt-2 text-xs text-ai-600 dark:text-ai-300">ล้างแคชคำแปลเรียบร้อยแล้ว</p>
           )}
         </div>
+        {canClearOcrCache && (
+          <div className="border border-line dark:border-line-dark rounded-lg p-4 mb-3">
+            <p className="text-sm text-ink dark:text-ink-dark">
+              แคชภาพ OCR บนเครื่อง
+            </p>
+            <p className="text-xs text-ink-soft dark:text-ink-dark/50 mt-1">
+              แคชนี้เก็บข้อความที่อ่านจากภาพ OCR ไว้ในเครื่องนี้เท่านั้น เพื่อลดการใช้โควตาเมื่อจับภาพเดิมซ้ำ
+            </p>
+            {!confirmClearOcrCache ? (
+              <button
+                type="button"
+                onClick={() => setConfirmClearOcrCache(true)}
+                className="kotoba-btn focus-ring mt-3 text-sm font-medium text-ai-700 dark:text-ai-200 border border-ai-300 dark:border-ai-500 rounded px-4 py-2 hover:bg-ai-50 dark:hover:bg-ai-700/20"
+              >
+                ล้างแคชภาพ OCR
+              </button>
+            ) : (
+              <div className="kotoba-reveal mt-3 flex items-center gap-2 bg-ai-50/70 dark:bg-ai-700/20 rounded px-3 py-2.5">
+                <AlertTriangle size={15} className="text-ai-600 dark:text-ai-300 shrink-0" />
+                <span className="text-sm text-ink dark:text-ink-dark flex-1">
+                  ยืนยันการล้างแคชภาพ OCR?
+                </span>
+                <button
+                  type="button"
+                  disabled={clearingOcrCache}
+                  onClick={() => void handleClearOcrCache()}
+                  className="kotoba-btn focus-ring text-xs font-medium bg-ai-600 text-white rounded px-3 py-1.5 hover:bg-ai-700 disabled:opacity-50"
+                >
+                  ยืนยัน
+                </button>
+                <button
+                  type="button"
+                  disabled={clearingOcrCache}
+                  onClick={() => setConfirmClearOcrCache(false)}
+                  className="kotoba-btn focus-ring text-xs text-ink-soft dark:text-ink-dark/60 rounded px-2 py-1.5 disabled:opacity-50"
+                >
+                  ยกเลิก
+                </button>
+              </div>
+            )}
+            {ocrCacheMessage && (
+              <p
+                className={`mt-2 text-xs ${
+                  ocrCacheMessage.ok ? "text-ai-600 dark:text-ai-300" : "text-vermilion"
+                }`}
+              >
+                {ocrCacheMessage.text}
+              </p>
+            )}
+          </div>
+        )}
         <div className="border border-vermilion/30 rounded-lg p-4">
           <p className="text-sm text-ink dark:text-ink-dark">
             ล้างข้อมูลคำศัพท์ ข้อความที่บันทึก และ Flashcards ทั้งหมด

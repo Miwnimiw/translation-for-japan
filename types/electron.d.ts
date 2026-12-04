@@ -98,6 +98,9 @@ declare global {
     /** Re-run Gemini AI Vision on the latest retained crop in main process. */
     rereadOcrJob: () => Promise<DesktopOcrJobSnapshot | null>;
 
+    /** Clear only the app's own persistent OCR image-text cache file (no arguments/paths). */
+    clearOcrCache?: () => Promise<{ ok: boolean; error?: string }>;
+
     /** Inspect Windows WinRT OCR availability & installed language packs. */
     getWindowsOcrStatus: () => Promise<DesktopWindowsOcrStatus | null>;
 

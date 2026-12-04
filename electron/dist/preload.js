@@ -27,6 +27,8 @@ electron_1.contextBridge.exposeInMainWorld("electronAPI", {
     clearRetainedOcrCrop: () => electron_1.ipcRenderer.invoke("clear-retained-ocr-crop"),
     /** Re-run Gemini AI Vision on the latest retained crop in main process. */
     rereadOcrJob: () => electron_1.ipcRenderer.invoke("reread-ocr-job"),
+    /** Clear only the app's own persistent OCR image-text cache file (no arguments/paths). */
+    clearOcrCache: () => electron_1.ipcRenderer.invoke("clear-ocr-cache"),
     /** Inspect Windows WinRT OCR availability & installed language packs. */
     getWindowsOcrStatus: () => electron_1.ipcRenderer.invoke("get-windows-ocr-status"),
     /** Listen for OCR job status/result updates pushed from main. Returns a cleanup function. */

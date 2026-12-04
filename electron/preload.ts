@@ -104,6 +104,10 @@ contextBridge.exposeInMainWorld("electronAPI", {
   rereadOcrJob: (): Promise<OcrJobSnapshot | null> =>
     ipcRenderer.invoke("reread-ocr-job"),
 
+  /** Clear only the app's own persistent OCR image-text cache file (no arguments/paths). */
+  clearOcrCache: (): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke("clear-ocr-cache"),
+
   /** Inspect Windows WinRT OCR availability & installed language packs. */
   getWindowsOcrStatus: (): Promise<WindowsOcrLanguageStatus | null> =>
     ipcRenderer.invoke("get-windows-ocr-status"),

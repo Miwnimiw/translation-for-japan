@@ -8,6 +8,7 @@
     "build": "next build && node scripts/prepare-standalone.mjs",
     "start": "next start",
     "lint": "next lint",
+    "test:unit": "npm run electron:compile && node --test tests/",
     "electron:compile": "tsc -p electron/tsconfig.json",
     "electron:dev": "npm run electron:compile && concurrently --kill-others --kill-others-on-fail \"next dev -p 3399\" \"wait-on http://localhost:3399 && cross-env NODE_ENV=development node scripts/launch-electron-sanitized.cjs\"",
     "electron:build": "npm run build && npm run electron:compile && electron-builder && node scripts/collect-release.mjs",

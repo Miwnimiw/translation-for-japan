@@ -168,14 +168,14 @@ export default function BackgroundSettings() {
           onClick={() =>
             updatePersonalization({ overlayEnabled: !personalization.overlayEnabled })
           }
-          className={`focus-ring relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+          className={`kotoba-switch focus-ring relative inline-flex h-5 w-9 shrink-0 items-center rounded-full ${
             personalization.overlayEnabled
               ? "bg-ai-600"
               : "bg-line dark:bg-line-dark"
           }`}
         >
           <span
-            className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
+            className={`kotoba-switch-thumb inline-block h-3.5 w-3.5 rounded-full bg-white shadow ${
               personalization.overlayEnabled ? "translate-x-[18px]" : "translate-x-[3px]"
             }`}
           />
@@ -198,7 +198,7 @@ export default function BackgroundSettings() {
               updatePersonalization({ overlayOpacity: Number(e.target.value) })
             }
             aria-label="Dark overlay opacity"
-            className="w-full accent-[var(--kotoba-accent)] cursor-pointer"
+            className="kotoba-range w-full accent-[var(--kotoba-accent)] cursor-pointer"
           />
           <div className="flex justify-between text-[10px] text-ink-soft/70 dark:text-ink-dark/40 font-mono">
             <span>0%</span>
@@ -314,13 +314,13 @@ export default function BackgroundSettings() {
                   setFeedbackError(null);
                   updatePersonalization({ backgroundMode: id });
                 }}
-                className={`focus-ring inline-flex items-center justify-center gap-1.5 text-xs font-medium rounded-md px-2.5 py-2 border transition-colors ${
+                className={`kotoba-btn focus-ring inline-flex items-center justify-center gap-1.5 text-xs font-medium rounded-md px-2.5 py-2 border ${
                   active
                     ? "bg-ai-600 border-ai-600 text-white"
                     : "border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/60 hover:border-ai-300"
                 }`}
               >
-                <Icon size={13} />
+                <Icon size={13} className="kotoba-icon-lift" />
                 {label}
               </button>
             );
@@ -362,9 +362,9 @@ export default function BackgroundSettings() {
                 type="button"
                 disabled={busy}
                 onClick={() => pictureInputRef.current?.click()}
-                className="focus-ring inline-flex items-center gap-1.5 text-xs font-medium bg-ai-600 hover:bg-ai-700 text-white rounded px-3 py-1.5 disabled:opacity-50 transition-colors"
+                className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium bg-ai-600 hover:bg-ai-700 text-white rounded px-3 py-1.5 disabled:opacity-50"
               >
-                <Upload size={12} />
+                <Upload size={12} className="kotoba-icon-upload" />
                 {personalization.pictureId ? "Change" : "Upload"}
               </button>
               {personalization.pictureId && (
@@ -372,10 +372,10 @@ export default function BackgroundSettings() {
                   type="button"
                   disabled={busy}
                   onClick={() => void removePicture()}
-                  className="focus-ring inline-flex items-center gap-1 text-xs text-vermilion border border-vermilion/40 rounded px-2.5 py-1.5 hover:bg-vermilion/10 disabled:opacity-50 transition-colors"
+                  className="kotoba-btn focus-ring inline-flex items-center gap-1 text-xs text-vermilion border border-vermilion/40 rounded px-2.5 py-1.5 hover:bg-vermilion/10 disabled:opacity-50"
                   aria-label="Remove background image"
                 >
-                  <Trash2 size={12} /> Remove
+                  <Trash2 size={12} className="kotoba-icon-trash" /> Remove
                 </button>
               )}
             </div>
@@ -443,9 +443,9 @@ export default function BackgroundSettings() {
               type="button"
               disabled={busy || personalization.slideshowIds.length >= MAX_SLIDESHOW_IMAGES}
               onClick={() => slideshowInputRef.current?.click()}
-              className="focus-ring inline-flex items-center gap-1.5 text-xs font-medium bg-ai-600 hover:bg-ai-700 text-white rounded px-3 py-1.5 disabled:opacity-50 transition-colors shrink-0"
+              className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium bg-ai-600 hover:bg-ai-700 text-white rounded px-3 py-1.5 disabled:opacity-50 shrink-0"
             >
-              <Upload size={12} /> Add Images
+              <Upload size={12} className="kotoba-icon-upload" /> Add Images
             </button>
           </div>
 
@@ -457,9 +457,13 @@ export default function BackgroundSettings() {
                 onClick={() =>
                   updatePersonalization({ slideshowPaused: !personalization.slideshowPaused })
                 }
-                className="focus-ring inline-flex items-center gap-1.5 text-xs font-medium border border-line dark:border-line-dark rounded px-2.5 py-1.5 text-ink dark:text-ink-dark hover:border-ai-300 transition-colors"
+                className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium border border-line dark:border-line-dark rounded px-2.5 py-1.5 text-ink dark:text-ink-dark hover:border-ai-300"
               >
-                {personalization.slideshowPaused ? <Play size={12} /> : <Pause size={12} />}
+                {personalization.slideshowPaused ? (
+                  <Play size={12} className="kotoba-icon-lift" />
+                ) : (
+                  <Pause size={12} className="kotoba-icon-lift" />
+                )}
                 {personalization.slideshowPaused ? "Resume" : "Pause"}
               </button>
 
@@ -467,9 +471,9 @@ export default function BackgroundSettings() {
                 <button
                   type="button"
                   onClick={nextSlide}
-                  className="focus-ring inline-flex items-center gap-1.5 text-xs font-medium border border-line dark:border-line-dark rounded px-2.5 py-1.5 text-ink dark:text-ink-dark hover:border-ai-300 transition-colors"
+                  className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium border border-line dark:border-line-dark rounded px-2.5 py-1.5 text-ink dark:text-ink-dark hover:border-ai-300"
                 >
-                  <SkipForward size={12} /> Next
+                  <SkipForward size={12} className="kotoba-arrow-nudge" /> Next
                 </button>
               )}
 
@@ -515,9 +519,9 @@ export default function BackgroundSettings() {
                       type="button"
                       onClick={() => void removeSlideshowImage(id)}
                       aria-label={`Remove ${meta?.name ?? `image ${idx + 1}`}`}
-                      className="focus-ring absolute top-1 right-1 w-5 h-5 rounded-full bg-black/65 text-white flex items-center justify-center opacity-85 hover:opacity-100 hover:bg-vermilion transition-colors"
+                      className="kotoba-btn focus-ring absolute top-1 right-1 w-5 h-5 rounded-full bg-black/65 text-white flex items-center justify-center opacity-85 hover:opacity-100 hover:bg-vermilion"
                     >
-                      <X size={11} />
+                      <X size={11} className="kotoba-icon-close" />
                     </button>
                   </div>
                 );
@@ -564,24 +568,24 @@ export default function BackgroundSettings() {
                 <button
                   type="button"
                   onClick={() => updatePersonalization({ slideshowOrder: "sequential" })}
-                  className={`focus-ring inline-flex items-center justify-center gap-1 text-xs font-medium rounded px-2 py-1.5 border transition-colors ${
+                  className={`kotoba-btn focus-ring inline-flex items-center justify-center gap-1 text-xs font-medium rounded px-2 py-1.5 border ${
                     personalization.slideshowOrder === "sequential"
                       ? "bg-ai-600 border-ai-600 text-white"
                       : "border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/60 hover:border-ai-300"
                   }`}
                 >
-                  <ListOrdered size={12} /> Order
+                  <ListOrdered size={12} className="kotoba-icon-lift" /> Order
                 </button>
                 <button
                   type="button"
                   onClick={() => updatePersonalization({ slideshowOrder: "random" })}
-                  className={`focus-ring inline-flex items-center justify-center gap-1 text-xs font-medium rounded px-2 py-1.5 border transition-colors ${
+                  className={`kotoba-btn focus-ring inline-flex items-center justify-center gap-1 text-xs font-medium rounded px-2 py-1.5 border ${
                     personalization.slideshowOrder === "random"
                       ? "bg-ai-600 border-ai-600 text-white"
                       : "border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/60 hover:border-ai-300"
                   }`}
                 >
-                  <Shuffle size={12} /> Shuffle
+                  <Shuffle size={12} className="kotoba-icon-shuffle" /> Shuffle
                 </button>
               </div>
             </div>

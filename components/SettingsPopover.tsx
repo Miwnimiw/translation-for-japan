@@ -4,11 +4,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import { Settings, X } from "lucide-react";
 import SettingsPanel from "./SettingsPanel";
-
-const EXIT_DURATION_MS = 200;
+import { useMotionPreferences } from "@/hooks/useMotionPreferences";
 
 export default function SettingsPopover() {
   const pathname = usePathname();
+  const { shouldAnimate, shouldUseTransformMotion, durations } = useMotionPreferences();
   const [isOpen, setIsOpen] = useState(false);
   const [isMounted, setIsMounted] = useState(false);
   const [isVisible, setIsVisible] = useState(false);
@@ -40,7 +40,11 @@ export default function SettingsPopover() {
     clearScheduledAnimations();
     setIsOpen(true);
     setIsMounted(true);
-    // Double rAF guarantees initial opacity-0 / scale-95 frame paints before transitioning in.
+    if (!shouldAnimate) {
+      setIsVisible(true);
+      return;
+    }
+    // Double rAF guarantees initial opacity-0 / scale frame paints before transitioning in.
     rafRef.current = requestAnimationFrame(() => {
       rafRef.current = null;
       rafInnerRef.current = requestAnimationFrame(() => {
@@ -48,17 +52,21 @@ export default function SettingsPopover() {
         setIsVisible(true);
       });
     });
-  }, [clearScheduledAnimations]);
+  }, [clearScheduledAnimations, shouldAnimate]);
 
   const close = useCallback(() => {
     clearScheduledAnimations();
     setIsOpen(false);
     setIsVisible(false);
+    if (!shouldAnimate || durations.exitMs <= 0) {
+      setIsMounted(false);
+      return;
+    }
     exitTimerRef.current = setTimeout(() => {
       exitTimerRef.current = null;
       setIsMounted(false);
-    }, EXIT_DURATION_MS);
-  }, [clearScheduledAnimations]);
+    }, durations.exitMs);
+  }, [clearScheduledAnimations, shouldAnimate, durations.exitMs]);
 
   const toggle = useCallback(() => {
     if (isOpen) close();
@@ -128,7 +136,8 @@ export default function SettingsPopover() {
         aria-haspopup="dialog"
         aria-expanded={isOpen}
         aria-controls="kotoba-settings-popup"
-        className={`kotoba-trigger-surface focus-ring fixed top-3.5 right-4 sm:top-4 sm:right-5 inline-flex items-center justify-center w-9 h-9 rounded-lg border shadow-sm backdrop-blur-sm transition-all duration-150 ${
+        data-open={isOpen ? "true" : "false"}
+        className={`kotoba-trigger-surface kotoba-btn focus-ring fixed top-3.5 right-4 sm:top-4 sm:right-5 inline-flex items-center justify-center w-9 h-9 rounded-lg border shadow-sm backdrop-blur-sm ${
           isOpen
             ? "z-[60] bg-ai-50 dark:bg-ai-700/20 border-ai-300 dark:border-ai-500 text-ai-700 dark:text-ai-100"
             : "z-40 bg-paper/90 dark:bg-paper-dark/90 border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/70 hover:text-ink dark:hover:text-ink-dark hover:border-ai-300 dark:hover:border-ai-500"
@@ -137,7 +146,7 @@ export default function SettingsPopover() {
         <Settings
           size={18}
           strokeWidth={1.85}
-          className={`transition-transform duration-200 ${isOpen ? "rotate-45" : "rotate-0"}`}
+          className="kotoba-icon-settings"
         />
       </button>
 
@@ -150,7 +159,12 @@ export default function SettingsPopover() {
           <div
             aria-hidden="true"
             onClick={close}
-            className={`kotoba-popover-backdrop fixed inset-0 bg-ink/35 dark:bg-black/55 backdrop-blur-[1px] transition-opacity duration-200 ease-out ${
+            style={{
+              transition: shouldAnimate
+                ? `opacity ${isVisible ? "var(--motion-duration-enter)" : "var(--motion-duration-exit)"} var(--motion-ease-standard)`
+                : "none",
+            }}
+            className={`kotoba-popover-backdrop fixed inset-0 bg-ink/35 dark:bg-black/55 backdrop-blur-[1px] ${
               isVisible ? "opacity-100" : "opacity-0"
             }`}
           />
@@ -162,10 +176,20 @@ export default function SettingsPopover() {
             aria-modal="true"
             aria-labelledby="kotoba-settings-popup-title"
             onClick={(e) => e.stopPropagation()}
-            className={`kotoba-popover-surface fixed top-14 right-3 sm:top-16 sm:right-5 z-[55] w-[calc(100vw-1.5rem)] sm:w-[32rem] max-w-[34rem] max-h-[calc(100vh-4.5rem)] sm:max-h-[calc(100vh-5rem)] flex flex-col bg-paper dark:bg-paper-dark border border-line dark:border-line-dark rounded-lg shadow-2xl overflow-hidden origin-top-right transition-all duration-200 ease-out ${
-              isVisible
-                ? "opacity-100 scale-100 translate-y-0"
-                : "opacity-0 scale-95 -translate-y-2 pointer-events-none"
+            style={{
+              transition: shouldAnimate
+                ? isVisible
+                  ? "opacity var(--motion-duration-enter) var(--motion-ease-enter), transform var(--motion-duration-enter) var(--motion-ease-spring)"
+                  : "opacity var(--motion-duration-exit) var(--motion-ease-exit), transform var(--motion-duration-exit) var(--motion-ease-exit)"
+                : "none",
+              transform: isVisible
+                ? "translate3d(0, 0, 0) scale(1)"
+                : shouldUseTransformMotion
+                  ? "translate3d(0, calc(var(--motion-modal-offset) * -0.8), 0) scale(var(--motion-modal-scale))"
+                  : "translate3d(0, 0, 0) scale(1)",
+            }}
+            className={`kotoba-popover-surface fixed top-14 right-3 sm:top-16 sm:right-5 z-[55] w-[calc(100vw-1.5rem)] sm:w-[32rem] max-w-[34rem] max-h-[calc(100vh-4.5rem)] sm:max-h-[calc(100vh-5rem)] flex flex-col bg-paper dark:bg-paper-dark border border-line dark:border-line-dark rounded-lg shadow-2xl overflow-hidden origin-top-right ${
+              isVisible ? "opacity-100" : "opacity-0 pointer-events-none"
             }`}
           >
             <div className="flex items-center justify-between px-5 py-3.5 border-b border-line dark:border-line-dark shrink-0">
@@ -181,9 +205,9 @@ export default function SettingsPopover() {
                 onClick={close}
                 aria-label="ปิดการตั้งค่า"
                 title="Close (Esc)"
-                className="focus-ring p-1 -mr-1 text-ink-soft hover:text-ink dark:text-ink-dark/60 dark:hover:text-ink-dark rounded transition-colors"
+                className="kotoba-btn focus-ring p-1 -mr-1 text-ink-soft hover:text-ink dark:text-ink-dark/60 dark:hover:text-ink-dark rounded"
               >
-                <X size={18} />
+                <X size={18} className="kotoba-icon-close" />
               </button>
             </div>
 

@@ -14,8 +14,10 @@ import {
 import FlashcardView from "@/components/FlashcardView";
 import { FlashcardEntry } from "@/lib/types";
 import { getFlashcards, updateFlashcard, deleteFlashcard } from "@/lib/storage";
+import { useMotionPreferences } from "@/hooks/useMotionPreferences";
 
 type Category = "all" | "Japanese" | "English";
+type DeckTransitionKind = "next" | "prev" | "shuffle" | null;
 
 function shuffleArray<T>(arr: T[]): T[] {
   const a = [...arr];
@@ -27,12 +29,18 @@ function shuffleArray<T>(arr: T[]): T[] {
 }
 
 export default function FlashcardsPage() {
+  const { shouldAnimate, shouldUseTransformMotion } = useMotionPreferences();
   const [all, setAll] = useState<FlashcardEntry[]>([]);
   const [order, setOrder] = useState<string[]>([]);
   const [category, setCategory] = useState<Category>("all");
   const [index, setIndex] = useState(0);
   const [flipped, setFlipped] = useState(false);
   const [showFurigana, setShowFurigana] = useState(false);
+  const [deckMotion, setDeckMotion] = useState<{ seq: number; kind: DeckTransitionKind }>({
+    seq: 0,
+    kind: null,
+  });
+  const [knownPulseSeq, setKnownPulseSeq] = useState(0);
 
   useEffect(() => {
     const cards = getFlashcards();
@@ -61,15 +69,23 @@ export default function FlashcardsPage() {
   }
 
   function goNext() {
+    if (index >= deck.length - 1) return;
     setFlipped(false);
     setShowFurigana(false);
     setIndex((i) => Math.min(i + 1, deck.length - 1));
+    if (shouldAnimate) {
+      setDeckMotion((m) => ({ seq: m.seq + 1, kind: "next" }));
+    }
   }
 
   function goPrev() {
+    if (index <= 0) return;
     setFlipped(false);
     setShowFurigana(false);
     setIndex((i) => Math.max(i - 1, 0));
+    if (shouldAnimate) {
+      setDeckMotion((m) => ({ seq: m.seq + 1, kind: "prev" }));
+    }
   }
 
   function handleShuffle() {
@@ -77,6 +93,9 @@ export default function FlashcardsPage() {
     setIndex(0);
     setFlipped(false);
     setShowFurigana(false);
+    if (shouldAnimate) {
+      setDeckMotion((m) => ({ seq: m.seq + 1, kind: "shuffle" }));
+    }
   }
 
   function handleMarkKnown() {
@@ -84,6 +103,9 @@ export default function FlashcardsPage() {
     const next = current.reviewStatus === "known" ? "new" : "known";
     updateFlashcard(current.id, { reviewStatus: next });
     refresh();
+    if (shouldAnimate) {
+      setKnownPulseSeq((s) => s + 1);
+    }
   }
 
   function handleDelete() {
@@ -110,9 +132,9 @@ export default function FlashcardsPage() {
         <button
           onClick={handleShuffle}
           disabled={deck.length < 2}
-          className="focus-ring inline-flex items-center gap-1.5 text-sm text-ai-700 dark:text-ai-200 border border-ai-300 dark:border-ai-500 rounded px-3 py-1.5 hover:bg-ai-50 dark:hover:bg-ai-700/20 disabled:opacity-40 transition-colors"
+          className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-sm text-ai-700 dark:text-ai-200 border border-ai-300 dark:border-ai-500 rounded px-3 py-1.5 hover:bg-ai-50 dark:hover:bg-ai-700/20 disabled:opacity-40"
         >
-          <Shuffle size={14} /> Shuffle
+          <Shuffle size={14} className="kotoba-icon-shuffle" /> Shuffle
         </button>
       </header>
 
@@ -121,7 +143,7 @@ export default function FlashcardsPage() {
           <button
             key={c}
             onClick={() => setCategory(c)}
-            className={`focus-ring text-xs font-medium rounded-full px-3.5 py-1.5 border transition-colors ${
+            className={`kotoba-btn focus-ring text-xs font-medium rounded-full px-3.5 py-1.5 border ${
               category === c
                 ? "bg-ai-600 border-ai-600 text-white"
                 : "border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/60 hover:border-ai-300"
@@ -135,7 +157,7 @@ export default function FlashcardsPage() {
       {deck.length > 0 && (
         <div className="h-1.5 w-full bg-line dark:bg-line-dark rounded-full overflow-hidden mb-6">
           <div
-            className="h-full bg-ai-600 transition-all"
+            className="kotoba-progress-fill h-full bg-ai-600"
             style={{ width: `${((index + 1) / deck.length) * 100}%` }}
           />
         </div>
@@ -143,58 +165,87 @@ export default function FlashcardsPage() {
 
       {current ? (
         <>
-          <FlashcardView
-            card={current}
-            flipped={flipped}
-            showFurigana={showFurigana}
-            onFlip={() => setFlipped((f) => !f)}
-          />
+          <div
+            key={shouldAnimate ? deckMotion.seq : 0}
+            className={
+              !shouldAnimate || !deckMotion.kind
+                ? undefined
+                : shouldUseTransformMotion
+                  ? deckMotion.kind === "next"
+                    ? "kotoba-card-enter-next"
+                    : deckMotion.kind === "prev"
+                      ? "kotoba-card-enter-prev"
+                      : "kotoba-card-enter-shuffle"
+                  : "kotoba-reveal"
+            }
+          >
+            <FlashcardView
+              card={current}
+              flipped={flipped}
+              showFurigana={showFurigana}
+              onFlip={() => setFlipped((f) => !f)}
+            />
+          </div>
 
           <div className="flex items-center justify-between mt-5">
             <button
               onClick={goPrev}
               disabled={index === 0}
-              className="focus-ring inline-flex items-center gap-1 text-sm text-ink-soft dark:text-ink-dark/60 hover:text-ink dark:hover:text-ink-dark disabled:opacity-30 px-2 py-2"
+              className="kotoba-btn focus-ring inline-flex items-center gap-1 text-sm text-ink-soft dark:text-ink-dark/60 hover:text-ink dark:hover:text-ink-dark disabled:opacity-30 px-2 py-2 rounded"
             >
-              <ChevronLeft size={18} /> Previous
+              <ChevronLeft size={18} className="kotoba-arrow-left-nudge" /> Previous
             </button>
 
             <div className="flex items-center gap-1.5">
               {current.language === "Japanese" && (
                 <button
                   onClick={() => setShowFurigana((s) => !s)}
-                  className="focus-ring inline-flex items-center gap-1 text-xs text-ai-700 dark:text-ai-200 border border-ai-300 dark:border-ai-500 rounded px-2.5 py-1.5 hover:bg-ai-50 dark:hover:bg-ai-700/20"
+                  className="kotoba-btn focus-ring inline-flex items-center gap-1 text-xs text-ai-700 dark:text-ai-200 border border-ai-300 dark:border-ai-500 rounded px-2.5 py-1.5 hover:bg-ai-50 dark:hover:bg-ai-700/20"
                 >
-                  {showFurigana ? <EyeOff size={13} /> : <Eye size={13} />}
+                  {showFurigana ? (
+                    <EyeOff size={13} className="kotoba-icon-eye" />
+                  ) : (
+                    <Eye size={13} className="kotoba-icon-eye" />
+                  )}
                   Furigana
                 </button>
               )}
               <button
+                key={shouldAnimate && knownPulseSeq > 0 ? `known-${knownPulseSeq}` : "known-static"}
                 onClick={handleMarkKnown}
-                className={`focus-ring inline-flex items-center gap-1 text-xs rounded px-2.5 py-1.5 border transition-colors ${
+                className={`kotoba-btn focus-ring inline-flex items-center gap-1 text-xs rounded px-2.5 py-1.5 border ${
+                  shouldAnimate && knownPulseSeq > 0 ? "kotoba-feedback-pop" : ""
+                } ${
                   current.reviewStatus === "known"
                     ? "bg-ai-600 border-ai-600 text-white"
                     : "border-ai-300 dark:border-ai-500 text-ai-700 dark:text-ai-200 hover:bg-ai-50 dark:hover:bg-ai-700/20"
                 }`}
               >
-                <CheckCircle2 size={13} />
+                <CheckCircle2
+                  size={13}
+                  className={
+                    shouldAnimate && knownPulseSeq > 0
+                      ? "kotoba-icon-success-pop"
+                      : "kotoba-icon-eye"
+                  }
+                />
                 {current.reviewStatus === "known" ? "Known" : "Mark as Known"}
               </button>
               <button
                 onClick={handleDelete}
                 aria-label="Delete flashcard"
-                className="focus-ring inline-flex items-center gap-1 text-xs text-vermilion border border-vermilion/30 rounded px-2.5 py-1.5 hover:bg-vermilion/10"
+                className="kotoba-btn focus-ring inline-flex items-center gap-1 text-xs text-vermilion border border-vermilion/30 rounded px-2.5 py-1.5 hover:bg-vermilion/10"
               >
-                <Trash2 size={13} />
+                <Trash2 size={13} className="kotoba-icon-trash" />
               </button>
             </div>
 
             <button
               onClick={goNext}
               disabled={index === deck.length - 1}
-              className="focus-ring inline-flex items-center gap-1 text-sm text-ink-soft dark:text-ink-dark/60 hover:text-ink dark:hover:text-ink-dark disabled:opacity-30 px-2 py-2"
+              className="kotoba-btn focus-ring inline-flex items-center gap-1 text-sm text-ink-soft dark:text-ink-dark/60 hover:text-ink dark:hover:text-ink-dark disabled:opacity-30 px-2 py-2 rounded"
             >
-              Next <ChevronRight size={18} />
+              Next <ChevronRight size={18} className="kotoba-arrow-nudge" />
             </button>
           </div>
         </>

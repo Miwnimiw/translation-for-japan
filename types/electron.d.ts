@@ -24,23 +24,55 @@ declare global {
     status?: DesktopStatus;
   }
 
+  type DesktopOcrEngine = "auto" | "windows" | "gemini";
+
+  interface DesktopSettings {
+    shortcut: string;
+    startWithWindows: boolean;
+    minimizeToTray: boolean;
+    ocrEngine: DesktopOcrEngine;
+    defaultLanguage: "Japanese" | "English";
+  }
+
+  interface DesktopOcrJobSnapshot {
+    id: string;
+    status: "running" | "done" | "error" | "cancelled";
+    engine: "windows" | "gemini";
+    startedAt: number;
+    finishedAt?: number;
+    durationMs?: number;
+    result?: string;
+    error?: string;
+    hasRetainedCrop?: boolean;
+    fallbackReason?: string;
+    fromCache?: boolean;
+    cacheMatchType?: "exact" | "perceptual";
+  }
+
+  interface DesktopWindowsOcrStatus {
+    supported: boolean;
+    checked: boolean;
+    availableLanguages: string[];
+    hasJapanese: boolean;
+    hasEnglish: boolean;
+    hasThai: boolean;
+    tags: {
+      ja: string | null;
+      en: string | null;
+      th: string | null;
+    };
+    error?: string;
+  }
+
   interface ElectronAPI {
     /** Copy text to system clipboard */
     copyToClipboard: (text: string) => Promise<boolean>;
 
     /** Load desktop settings */
-    getSettings: () => Promise<{
-      shortcut: string;
-      startWithWindows: boolean;
-      minimizeToTray: boolean;
-    }>;
+    getSettings: () => Promise<DesktopSettings | null>;
 
     /** Save desktop settings */
-    saveSettings: (settings: {
-      shortcut?: string;
-      startWithWindows?: boolean;
-      minimizeToTray?: boolean;
-    }) => Promise<boolean>;
+    saveSettings: (settings: Partial<DesktopSettings>) => Promise<boolean>;
 
     /** Open URL in default browser */
     openExternal: (url: string) => Promise<void>;
@@ -54,14 +86,26 @@ declare global {
     /** Get application version from Electron main process (app.getVersion()) */
     getAppVersion: () => Promise<string>;
 
-    /**
-     * Notified when the native overlay has captured an image.
-     * Call consumePendingOcrImage() to receive it. Returns a cleanup function.
-     */
-    onOcrImageReady: (callback: () => void) => () => void;
+    /** Get the current main-owned OCR job snapshot (never includes image bytes). */
+    getCurrentOcrJob: () => Promise<DesktopOcrJobSnapshot | null>;
 
-    /** Take the pending captured image (PNG data URL) once, or null. */
-    consumePendingOcrImage: () => Promise<string | null>;
+    /** Cancel the currently running main-owned OCR job. */
+    cancelOcrJob: () => Promise<DesktopOcrJobSnapshot | null>;
+
+    /** Release retained crop bytes in main process memory. */
+    clearRetainedOcrCrop: () => Promise<void>;
+
+    /** Re-run Gemini AI Vision on the latest retained crop in main process. */
+    rereadOcrJob: () => Promise<DesktopOcrJobSnapshot | null>;
+
+    /** Inspect Windows WinRT OCR availability & installed language packs. */
+    getWindowsOcrStatus: () => Promise<DesktopWindowsOcrStatus | null>;
+
+    /** Listen for OCR job status/result updates pushed from main. Returns a cleanup function. */
+    onOcrJobUpdated: (callback: (snapshot: DesktopOcrJobSnapshot) => void) => () => void;
+
+    /** Report allowlisted OCR render perf milestones to main telemetry. */
+    notifyOcrPerf: (markName: "renderer_attached" | "result_shown") => void;
 
     /** Notified when native screen capture fails. Returns a cleanup function. */
     onCaptureError: (callback: (message: string) => void) => () => void;

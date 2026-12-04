@@ -32,6 +32,7 @@ import {
   hasCompleteDeepAnalysis,
   findLocalTranslation,
   findLocalDeepAnalysis,
+  saveCachedTranslation,
 } from "@/lib/storage";
 import { generateId } from "@/lib/id";
 import {
@@ -69,6 +70,7 @@ export default function TranslationPage() {
   const [savedTextSuccess, setSavedTextSuccess] = useState(false);
   const [savedVocab, setSavedVocab] = useState(false);
   const [savedCard, setSavedCard] = useState(false);
+  const [vocabSuccessTick, setVocabSuccessTick] = useState(0);
   const [showSaveModal, setShowSaveModal] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -211,6 +213,7 @@ export default function TranslationPage() {
     setSavedTextSuccess(false);
     setSavedVocab(false);
     setSavedCard(false);
+    setVocabSuccessTick(0);
 
     const normalizedTrimmed = normalizeLookupText(trimmed);
     const activeContext = contextMode
@@ -281,7 +284,11 @@ export default function TranslationPage() {
         throw new Error(errorMsg);
       }
 
-      setTranslation(body.data as TranslationData);
+      const translatedData = body.data as TranslationData;
+      if (activeContext.length === 0) {
+        saveCachedTranslation(translatedData);
+      }
+      setTranslation(translatedData);
       appendSessionContext(trimmed);
     } catch (err) {
       if (
@@ -367,6 +374,7 @@ export default function TranslationPage() {
       setLoadingVocab(false);
       setError(null);
       setVocabResult(localDeep);
+      setVocabSuccessTick((t) => t + 1);
       upgradeMatchingSavedTextWithDeepAnalysis(targetText, effectiveLanguage, localDeep);
       return;
     }
@@ -416,6 +424,7 @@ export default function TranslationPage() {
 
       const result = (body.data?.vocabularyDetails || body.result) as TranslationResult;
       setVocabResult(result);
+      setVocabSuccessTick((t) => t + 1);
       upgradeMatchingSavedTextWithDeepAnalysis(targetText, effectiveLanguage, result);
     } catch (err) {
       if (
@@ -448,6 +457,9 @@ export default function TranslationPage() {
     setError(null);
     setShowSaveModal(false);
     setSavedTextSuccess(false);
+    setSavedVocab(false);
+    setSavedCard(false);
+    setVocabSuccessTick(0);
   }
 
   async function handleCopyInput() {
@@ -455,7 +467,9 @@ export default function TranslationPage() {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedInput(true);
-      setTimeout(() => setCopiedInput(false), 1500);
+      setTimeout(() => {
+        if (isMountedRef.current) setCopiedInput(false);
+      }, 1500);
     } catch {
       // ignore
     }
@@ -466,7 +480,9 @@ export default function TranslationPage() {
     try {
       await navigator.clipboard.writeText(translation.translatedText);
       setCopiedOutput(true);
-      setTimeout(() => setCopiedOutput(false), 1500);
+      setTimeout(() => {
+        if (isMountedRef.current) setCopiedOutput(false);
+      }, 1500);
     } catch {
       // ignore
     }
@@ -631,7 +647,7 @@ export default function TranslationPage() {
                 hasUserSelectedLanguageRef.current = true;
                 setLanguage(lang);
               }}
-              className={`focus-ring text-xs font-medium rounded-full px-3.5 py-1.5 border transition-colors ${
+              className={`kotoba-btn focus-ring text-xs font-medium rounded-full px-3.5 py-1.5 border ${
                 language === lang
                   ? "bg-ai-600 border-ai-600 text-white"
                   : "border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/60 hover:border-ai-300"
@@ -647,7 +663,7 @@ export default function TranslationPage() {
             type="button"
             onClick={() => setContextMode((prev) => !prev)}
             title="ส่งประโยคก่อนหน้า (สูงสุด 3 ประโยคในเซสชันนี้) เพื่อช่วยแปลบทสนทนาต่อเนื่องให้แม่นยำขึ้น"
-            className={`focus-ring text-xs font-medium rounded-full px-3 py-1.5 border transition-colors ${
+            className={`kotoba-btn focus-ring text-xs font-medium rounded-full px-3 py-1.5 border ${
               contextMode
                 ? "bg-ai-50 dark:bg-ai-700/20 border-ai-300 dark:border-ai-500 text-ai-700 dark:text-ai-200"
                 : "border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/50"
@@ -659,7 +675,7 @@ export default function TranslationPage() {
             <button
               type="button"
               onClick={handleClearSessionContext}
-              className="focus-ring text-xs text-ink-soft dark:text-ink-dark/50 hover:text-vermilion px-2 py-1 rounded transition-colors"
+              className="kotoba-btn focus-ring text-xs text-ink-soft dark:text-ink-dark/50 hover:text-vermilion px-2 py-1 rounded"
             >
               ล้างบริบท
             </button>
@@ -682,24 +698,24 @@ export default function TranslationPage() {
           <button
             onClick={handleTranslateJapan}
             disabled={loading || !text.trim()}
-            className="focus-ring inline-flex items-center gap-1.5 bg-ai-600 hover:bg-ai-700 text-white text-sm font-medium rounded px-3.5 py-2 disabled:opacity-50 transition-colors cursor-pointer disabled:cursor-not-allowed"
+            className="kotoba-btn focus-ring inline-flex items-center gap-1.5 bg-ai-600 hover:bg-ai-700 text-white text-sm font-medium rounded px-3.5 py-2 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
           >
             {loading && loadingLang === "Japanese" ? (
               <Loader2 size={15} className="animate-spin" />
             ) : (
-              <Languages size={15} />
+              <Languages size={15} className="kotoba-icon-translate" />
             )}
             Translation for Japan
           </button>
           <button
             onClick={handleTranslateEnglish}
             disabled={loading || !text.trim()}
-            className="focus-ring inline-flex items-center gap-1.5 text-sm text-ai-700 dark:text-ai-200 border border-ai-300 dark:border-ai-500 rounded px-3.5 py-2 hover:bg-ai-50 dark:hover:bg-ai-700/20 disabled:opacity-50 transition-colors cursor-pointer disabled:cursor-not-allowed"
+            className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-sm text-ai-700 dark:text-ai-200 border border-ai-300 dark:border-ai-500 rounded px-3.5 py-2 hover:bg-ai-50 dark:hover:bg-ai-700/20 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
           >
             {loading && loadingLang === "English" ? (
               <Loader2 size={15} className="animate-spin" />
             ) : (
-              <Languages size={15} />
+              <Languages size={15} className="kotoba-icon-translate" />
             )}
             Translation for English
           </button>
@@ -707,17 +723,21 @@ export default function TranslationPage() {
           <button
             onClick={handleCopyInput}
             disabled={!text}
-            className="focus-ring inline-flex items-center gap-1.5 text-sm text-ink-soft dark:text-ink-dark/60 hover:text-ink dark:hover:text-ink-dark px-2 py-2 disabled:opacity-40"
+            className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-sm text-ink-soft dark:text-ink-dark/60 hover:text-ink dark:hover:text-ink-dark px-2 py-2 rounded disabled:opacity-40"
           >
-            {copiedInput ? <Check size={15} /> : <Copy size={15} />}
-            Copy
+            {copiedInput ? (
+              <Check size={15} className="text-emerald-500 kotoba-icon-success-pop" />
+            ) : (
+              <Copy size={15} className="kotoba-icon-copy" />
+            )}
+            {copiedInput ? "Copied" : "Copy"}
           </button>
           <button
             onClick={handleClear}
             disabled={!text && !translation}
-            className="focus-ring inline-flex items-center gap-1.5 text-sm text-ink-soft dark:text-ink-dark/60 hover:text-vermilion px-2 py-2 disabled:opacity-40"
+            className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-sm text-ink-soft dark:text-ink-dark/60 hover:text-vermilion px-2 py-2 rounded disabled:opacity-40"
           >
-            <Trash2 size={15} />
+            <Trash2 size={15} className="kotoba-icon-trash" />
             Clear
           </button>
         </div>
@@ -725,7 +745,7 @@ export default function TranslationPage() {
 
       {/* Error Message */}
       {error && (
-        <div className="mt-4 text-sm text-vermilion bg-vermilion/10 border border-vermilion/20 rounded-lg p-4">
+        <div className="kotoba-reveal mt-4 text-sm text-vermilion bg-vermilion/10 border border-vermilion/20 rounded-lg p-4">
           <p className="font-medium">เกิดข้อผิดพลาด</p>
           <p className="mt-0.5">{error}</p>
         </div>
@@ -733,15 +753,20 @@ export default function TranslationPage() {
 
       {/* Loading Indicator */}
       {loading && !translation && (
-        <div className="mt-6 flex items-center gap-2 text-sm text-ink-soft dark:text-ink-dark/60">
-          <Loader2 size={16} className="animate-spin text-ai-600" />
-          กำลังแปลข้อความด้วย Gemini...
+        <div className="kotoba-reveal mt-6 rounded-lg border border-ai-200/70 dark:border-ai-700/60 bg-ai-50/40 dark:bg-ai-700/10 p-4 space-y-2.5">
+          <div className="flex items-center gap-2 text-sm text-ink-soft dark:text-ink-dark/70">
+            <Loader2 size={16} className="animate-spin text-ai-600 dark:text-ai-300" />
+            กำลังแปลข้อความด้วย Gemini...
+          </div>
+          <div className="h-1 w-full rounded-full bg-ai-200/60 dark:bg-ai-700/40 overflow-hidden">
+            <div className="kotoba-progress-indeterminate h-full w-1/2 rounded-full bg-ai-600 dark:bg-ai-300" />
+          </div>
         </div>
       )}
 
       {/* Phase 1: Translation Output Display */}
       {translation && (
-        <div className="mt-6 border border-line dark:border-line-dark rounded-lg bg-paper dark:bg-paper-dark overflow-hidden">
+        <div className="kotoba-reveal mt-6 border border-line dark:border-line-dark rounded-lg bg-paper dark:bg-paper-dark overflow-hidden">
           {/* Header Bar */}
           <div className="flex items-center justify-between px-5 py-3 border-b border-line dark:border-line-dark bg-ai-50/50 dark:bg-ai-700/10">
             <div className="flex items-center gap-2">
@@ -756,9 +781,13 @@ export default function TranslationPage() {
             <div className="flex items-center gap-1">
               <button
                 onClick={handleCopyOutput}
-                className="focus-ring inline-flex items-center gap-1.5 text-xs text-ink-soft dark:text-ink-dark/60 hover:text-ai-600 dark:hover:text-ai-300 rounded px-2.5 py-1 transition-colors"
+                className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs text-ink-soft dark:text-ink-dark/60 hover:text-ai-600 dark:hover:text-ai-300 rounded px-2.5 py-1"
               >
-                {copiedOutput ? <Check size={13} /> : <Copy size={13} />}
+                {copiedOutput ? (
+                  <Check size={13} className="text-emerald-500 kotoba-icon-success-pop" />
+                ) : (
+                  <Copy size={13} className="kotoba-icon-copy" />
+                )}
                 {copiedOutput ? "Copied" : "Copy Translation"}
               </button>
             </div>
@@ -799,29 +828,45 @@ export default function TranslationPage() {
             <div className="pt-2 flex flex-wrap items-center gap-2">
               <button
                 onClick={handleSaveText}
-                className="focus-ring inline-flex items-center gap-1.5 text-xs font-medium rounded border border-ai-300 dark:border-ai-500 text-ai-700 dark:text-ai-100 px-3.5 py-2 hover:bg-ai-50 dark:hover:bg-ai-700/20 transition-colors"
+                className={`kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium rounded border border-ai-300 dark:border-ai-500 text-ai-700 dark:text-ai-100 px-3.5 py-2 hover:bg-ai-50 dark:hover:bg-ai-700/20 ${
+                  savedTextSuccess ? "kotoba-feedback-pop bg-ai-50 dark:bg-ai-700/20" : ""
+                }`}
               >
-                <BookmarkPlus size={14} />
+                <BookmarkPlus
+                  size={14}
+                  className={savedTextSuccess ? "kotoba-icon-success-pop" : "kotoba-icon-bookmark"}
+                />
                 {savedTextSuccess ? "บันทึกข้อความแล้ว ✓" : "บันทึกข้อความ (Save Text)"}
               </button>
 
               <button
                 onClick={handleAddFlashcardFromTranslation}
-                className="focus-ring inline-flex items-center gap-1.5 text-xs font-medium rounded border border-vermilion/40 text-vermilion px-3.5 py-2 hover:bg-vermilion/10 transition-colors"
+                className={`kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium rounded border border-vermilion/40 text-vermilion px-3.5 py-2 hover:bg-vermilion/10 ${
+                  savedCard ? "kotoba-feedback-pop bg-vermilion/10" : ""
+                }`}
               >
-                <Layers size={14} />
+                <Layers
+                  size={14}
+                  className={savedCard ? "kotoba-icon-success-pop" : "kotoba-icon-layers"}
+                />
                 {savedCard ? "เพิ่มลง Flashcards แล้ว ✓" : "สร้าง Flashcard"}
               </button>
 
               <button
                 onClick={runDeepVocabularyExplanation}
                 disabled={loadingVocab || !!vocabResult}
-                className="focus-ring inline-flex items-center gap-1.5 text-xs font-medium rounded bg-ai-600 text-white px-3.5 py-2 hover:bg-ai-700 disabled:opacity-50 transition-colors"
+                className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium rounded bg-ai-600 text-white px-3.5 py-2 hover:bg-ai-700 disabled:opacity-50"
               >
                 {loadingVocab ? (
                   <Loader2 size={14} className="animate-spin" />
+                ) : vocabResult ? (
+                  <Sparkles
+                    key={`vocab-done-${vocabSuccessTick}`}
+                    size={14}
+                    className={vocabSuccessTick > 0 ? "kotoba-sparkle-success" : undefined}
+                  />
                 ) : (
-                  <Sparkles size={14} />
+                  <Sparkles size={14} className="kotoba-icon-sparkle" />
                 )}
                 {vocabResult
                   ? "วิเคราะห์คำศัพท์เรียบร้อย"

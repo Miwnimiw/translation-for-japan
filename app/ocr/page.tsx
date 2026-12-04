@@ -20,11 +20,38 @@ import ScreenRegionSelector from "@/components/ScreenRegionSelector";
 import OcrResultModal from "@/components/OcrResultModal";
 import ResultCard from "@/components/ResultCard";
 import { TranslationResult, VocabularyEntry, FlashcardEntry, SavedTextEntry } from "@/lib/types";
-import { addFlashcard, saveSavedText, saveVocabulary } from "@/lib/storage";
+import {
+  addFlashcard,
+  findLocalTranslation,
+  saveCachedTranslation,
+  saveSavedText,
+  saveVocabulary,
+} from "@/lib/storage";
 import { generateId } from "@/lib/id";
 import { TranslationData } from "@/lib/schemas";
+import {
+  computeBlobFingerprint,
+  computeCanvasFingerprint,
+  findCachedBrowserOcr,
+  saveCachedBrowserOcr,
+} from "@/lib/image-hash";
 
 type Mode = "screen" | "upload" | "extractor";
+
+// Survives React Strict Mode double-mount and /ocr -> /translation -> /ocr roundtrips
+// so a completed/errored Electron OcrJob ID is never re-applied twice.
+const MAX_TRACKED_JOB_IDS = 50;
+const handledElectronOcrJobIds = new Set<string>();
+const attachedElectronOcrJobIds = new Set<string>();
+
+function trackJobId(set: Set<string>, id: string): void {
+  if (set.has(id)) return;
+  if (set.size >= MAX_TRACKED_JOB_IDS) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
+  set.add(id);
+}
 
 export default function OcrPage() {
   const router = useRouter();
@@ -33,6 +60,7 @@ export default function OcrPage() {
   // Extracted / typed text
   const [text, setText] = useState("");
   const [copied, setCopied] = useState(false);
+  const [copiedTranslation, setCopiedTranslation] = useState(false);
 
   // Screen capture & Region Selection states
   const [screenCanvas, setScreenCanvas] = useState<HTMLCanvasElement | null>(null);
@@ -40,8 +68,17 @@ export default function OcrPage() {
   const [isCapturingScreen, setIsCapturingScreen] = useState(false);
   const [isOcrLoading, setIsOcrLoading] = useState(false);
   const [ocrError, setOcrError] = useState<string | null>(null);
+  const [lastElectronJobMeta, setLastElectronJobMeta] = useState<{
+    jobId: string;
+    engine: "windows" | "gemini";
+    durationMs?: number;
+    hasRetainedCrop: boolean;
+    fromCache?: boolean;
+    cacheMatchType?: "exact" | "perceptual";
+  } | null>(null);
   const ocrRequestIdRef = useRef(0);
   const ocrAbortControllerRef = useRef<AbortController | null>(null);
+  const activeElectronJobIdRef = useRef<string | null>(null);
   const isMountedRef = useRef(true);
   const mountGenerationRef = useRef(0);
 
@@ -148,6 +185,12 @@ export default function OcrPage() {
     if (ocrAbortControllerRef.current) {
       ocrAbortControllerRef.current.abort();
       ocrAbortControllerRef.current = null;
+    }
+    if (activeElectronJobIdRef.current) {
+      activeElectronJobIdRef.current = null;
+      if (typeof window !== "undefined" && window.electronAPI?.cancelOcrJob) {
+        void window.electronAPI.cancelOcrJob();
+      }
     }
     if (resetUiState && isMountedRef.current) {
       setIsOcrLoading(false);
@@ -261,89 +304,105 @@ export default function OcrPage() {
   }, [isCapturingScreen, isOcrLoading, releaseCanvasResource, screenCanvas]);
 
   // -------------------------------------------------------------
-  // 1b. Electron IPC: native overlay capture → OCR
-  //     The main process keeps the captured image until this page takes it,
-  //     so captures started from any page (or any app) land here.
+  // 1b. Electron IPC: attach to main-owned OcrJob (Phase 2)
+  //     Main process starts OCR immediately in parallel with window focus/navigation.
+  //     Safe under React Strict Mode double-mount and never applies the same job id twice.
   // -------------------------------------------------------------
 
   useEffect(() => {
     const api = typeof window !== "undefined" ? window.electronAPI : undefined;
-    if (!api?.consumePendingOcrImage) return;
+    if (!api?.getCurrentOcrJob || !api?.onOcrJobUpdated) return;
 
-    async function processPendingCapture() {
-      // Note: no "disposed" check here — in React Strict Mode the first effect
-      // run may take the image just before its cleanup, and it must not be lost.
-      const dataURL = await api!.consumePendingOcrImage();
-      if (!dataURL || typeof dataURL !== "string" || !dataURL.startsWith("data:image/")) {
+    const applyJobSnapshot = (job: DesktopOcrJobSnapshot | null) => {
+      if (!job || !isMountedRef.current) return;
+
+      if (job.status === "running") {
+        if (!attachedElectronOcrJobIds.has(job.id)) {
+          trackJobId(attachedElectronOcrJobIds, job.id);
+          api.notifyOcrPerf?.("renderer_attached");
+        }
+        activeElectronJobIdRef.current = job.id;
+        setIsOcrLoading(true);
+        setOcrError(null);
         return;
       }
-      if (!isMountedRef.current) return;
 
-      const { requestId, controller } = beginOcrRequest();
-      setIsOcrLoading(true);
-      setOcrError(null);
-
-      try {
-        // Convert dataURL → Blob → FormData → /api/ocr
-        const res = await fetch(dataURL);
-        const blob = await res.blob();
-        if (!isCurrentOcrRequest(requestId, controller)) return;
-
-        const formData = new FormData();
-        formData.append("image", blob, "electron-screen-capture.png");
-
-        const ocrRes = await fetch("/api/ocr", {
-          method: "POST",
-          body: formData,
-          signal: controller.signal,
-        });
-        if (!isCurrentOcrRequest(requestId, controller)) return;
-
-        const data = await ocrRes.json();
-        if (!isCurrentOcrRequest(requestId, controller)) return;
-
-        if (!ocrRes.ok) {
-          throw new Error(data.error?.message || data.error || "อ่านข้อความไม่สำเร็จ");
+      if (handledElectronOcrJobIds.has(job.id)) {
+        if (activeElectronJobIdRef.current === job.id) {
+          activeElectronJobIdRef.current = null;
+          setIsOcrLoading(false);
         }
+        return;
+      }
 
-        const extracted = String(data.text || "").trim();
+      if (!attachedElectronOcrJobIds.has(job.id)) {
+        trackJobId(attachedElectronOcrJobIds, job.id);
+        api.notifyOcrPerf?.("renderer_attached");
+      }
+      trackJobId(handledElectronOcrJobIds, job.id);
+
+      if (activeElectronJobIdRef.current === job.id || job.status !== "cancelled") {
+        activeElectronJobIdRef.current = null;
+        setIsOcrLoading(false);
+      }
+
+      if (job.status === "done") {
+        const extracted = String(job.result || "").trim();
         if (!extracted) {
-          throw new Error("ไม่พบข้อความที่อ่านได้ในพื้นที่ที่เลือก กรุณาลองเลือกพื้นที่ใหม่");
-        }
-
-        if (!isCurrentOcrRequest(requestId, controller)) return;
-        setText(extracted);
-        setModalText(extracted);
-      } catch (err) {
-        if (isAbortError(err, controller) || !isCurrentOcrRequest(requestId, controller)) {
+          setOcrError("ไม่พบข้อความที่อ่านได้ในพื้นที่ที่เลือก กรุณาลองเลือกพื้นที่ใหม่");
           return;
         }
-        setOcrError(err instanceof Error ? err.message : "เกิดข้อผิดพลาดในการอ่านข้อความ");
-      } finally {
-        if (ocrRequestIdRef.current === requestId) {
-          ocrAbortControllerRef.current = null;
-          if (isMountedRef.current) {
-            setIsOcrLoading(false);
-          }
-        }
+        setOcrError(null);
+        setText(extracted);
+        setModalText(extracted);
+        setLastElectronJobMeta({
+          jobId: job.id,
+          engine: job.engine,
+          durationMs: job.durationMs,
+          hasRetainedCrop: Boolean(job.hasRetainedCrop),
+          fromCache: Boolean(job.fromCache),
+          cacheMatchType: job.cacheMatchType,
+        });
+        requestAnimationFrame(() => {
+          api.notifyOcrPerf?.("result_shown");
+        });
+        return;
       }
-    }
 
-    // A capture may already be waiting (we were navigated here to handle it).
-    processPendingCapture();
-    const offReady = api.onOcrImageReady(() => {
-      processPendingCapture();
+      if (job.status === "error") {
+        setLastElectronJobMeta((prev) => ({
+          jobId: job.id,
+          engine: prev?.engine ?? job.engine,
+          durationMs: prev?.durationMs ?? job.durationMs,
+          hasRetainedCrop: Boolean(job.hasRetainedCrop),
+        }));
+        setOcrError(job.error || "เกิดข้อผิดพลาดในการอ่านข้อความ");
+      }
+    };
+
+    // Note: no "disposed" guard before reading current job — in React Strict Mode
+    // both mounts attach idempotently via handledElectronOcrJobIds without losing updates.
+    void api.getCurrentOcrJob().then((job) => {
+      applyJobSnapshot(job);
+    }).catch(() => {
+      // ignore transient IPC errors during reload
+    });
+
+    const offJobUpdate = api.onOcrJobUpdated((snapshot) => {
+      applyJobSnapshot(snapshot);
     });
     const offError = api.onCaptureError((message) => {
       if (!isMountedRef.current) return;
+      activeElectronJobIdRef.current = null;
+      setIsOcrLoading(false);
       setOcrError(`จับภาพหน้าจอไม่สำเร็จ: ${message}`);
     });
 
     return () => {
-      offReady();
+      offJobUpdate();
       offError();
     };
-  }, [beginOcrRequest, isCurrentOcrRequest]);
+  }, []);
 
   // -------------------------------------------------------------
   // 2. Keyboard Shortcut Listener (Ctrl + Shift + E)
@@ -383,6 +442,32 @@ export default function OcrPage() {
     setOcrError(null);
 
     try {
+      // Compute perceptual fingerprint before releasing croppedCanvas
+      const fingerprint = computeCanvasFingerprint(croppedCanvas);
+      if (fingerprint?.isLikelyBlank) {
+        releaseCanvasResource(croppedCanvas);
+        throw new Error(
+          "พื้นที่ที่เลือกไม่มีข้อความ (ภาพพื้นหลังเรียบ) กรุณาลากเลือกบริเวณที่มีตัวหนังสือ"
+        );
+      }
+      if (fingerprint) {
+        const cached = findCachedBrowserOcr(fingerprint);
+        if (cached) {
+          releaseCanvasResource(croppedCanvas);
+          setLastElectronJobMeta({
+            jobId: `cache_${Date.now()}`,
+            engine: "gemini",
+            durationMs: 0,
+            hasRetainedCrop: false,
+            fromCache: true,
+            cacheMatchType: cached.matchType,
+          });
+          setText(cached.text);
+          setModalText(cached.text);
+          return;
+        }
+      }
+
       // Convert cropped canvas to PNG blob before releasing croppedCanvas
       let blob: Blob | null = null;
       try {
@@ -419,7 +504,11 @@ export default function OcrPage() {
       }
 
       if (!isCurrentOcrRequest(requestId, controller)) return;
+      if (fingerprint) {
+        saveCachedBrowserOcr(fingerprint, extracted);
+      }
       // Update textarea and open result modal
+      setLastElectronJobMeta(null);
       setText(extracted);
       setModalText(extracted);
     } catch (err) {
@@ -447,17 +536,35 @@ export default function OcrPage() {
 
     // Save to sessionStorage and navigate to Translation page
     if (typeof window !== "undefined") {
-      window.sessionStorage.setItem("kotoba.pendingTranslateText", finalText);
+      try {
+        window.sessionStorage.setItem("kotoba.pendingTranslateText", finalText);
+      } catch {
+        // Ignore storage errors (e.g. private/quota) so navigation still completes
+      }
     }
     router.push("/translation");
   }
 
+  function handleRereadWithGemini() {
+    if (isOcrLoading) return;
+    if (typeof window !== "undefined" && window.electronAPI?.rereadOcrJob) {
+      setOcrError(null);
+      void window.electronAPI.rereadOcrJob();
+    }
+  }
+
   function handleModalCaptureAgain() {
+    if (isOcrLoading) {
+      cancelActiveOcrRequest(true);
+    }
     setModalText(null);
     startScreenCapture();
   }
 
   function handleModalCancel() {
+    if (isOcrLoading) {
+      cancelActiveOcrRequest(true);
+    }
     setModalText(null);
   }
 
@@ -508,6 +615,31 @@ export default function OcrPage() {
     setIsOcrLoading(true);
     setOcrError(null);
     try {
+      const fingerprint = await computeBlobFingerprint(imageFile);
+      if (!isCurrentOcrRequest(requestId, controller)) return;
+      if (fingerprint?.isLikelyBlank) {
+        throw new Error(
+          "รูปภาพที่เลือกไม่มีข้อความ (ภาพพื้นหลังเรียบ) กรุณาเลือกรูปที่มีตัวหนังสือ"
+        );
+      }
+      if (fingerprint) {
+        const cached = findCachedBrowserOcr(fingerprint);
+        if (cached) {
+          setLastElectronJobMeta({
+            jobId: `cache_${Date.now()}`,
+            engine: "gemini",
+            durationMs: 0,
+            hasRetainedCrop: false,
+            fromCache: true,
+            cacheMatchType: cached.matchType,
+          });
+          setText(cached.text);
+          setModalText(cached.text);
+          clearUploadedImage();
+          return;
+        }
+      }
+
       const formData = new FormData();
       formData.append("image", imageFile);
       const res = await fetch("/api/ocr", {
@@ -528,6 +660,10 @@ export default function OcrPage() {
         throw new Error("ไม่พบข้อความที่อ่านได้ในรูปภาพที่เลือก กรุณาลองเลือกรูปภาพใหม่");
       }
       if (!isCurrentOcrRequest(requestId, controller)) return;
+      if (fingerprint) {
+        saveCachedBrowserOcr(fingerprint, extracted);
+      }
+      setLastElectronJobMeta(null);
       setText(extracted);
       setModalText(extracted);
       clearUploadedImage();
@@ -575,10 +711,18 @@ export default function OcrPage() {
     const controller = new AbortController();
     directTranslateAbortControllerRef.current = controller;
 
-    setTranslating(true);
     setTranslateError(null);
     setTranslationData(null);
     setVocabResult(null);
+
+    const localTranslation = findLocalTranslation(trimmed, forcedLang);
+    if (localTranslation) {
+      setTranslating(false);
+      setTranslationData(localTranslation);
+      return;
+    }
+
+    setTranslating(true);
 
     try {
       const res = await fetch("/api/translate", {
@@ -618,7 +762,9 @@ export default function OcrPage() {
         throw new Error(body?.error?.message || "แปลข้อความไม่สำเร็จ");
       }
 
-      setTranslationData(body.data as TranslationData);
+      const translated = body.data as TranslationData;
+      saveCachedTranslation(translated);
+      setTranslationData(translated);
     } catch (err) {
       if (
         isAbortError(err, controller) ||
@@ -643,7 +789,22 @@ export default function OcrPage() {
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+      setTimeout(() => {
+        if (isMountedRef.current) setCopied(false);
+      }, 1500);
+    } catch {
+      // ignore
+    }
+  }
+
+  async function handleCopyTranslation(translatedText: string) {
+    if (!translatedText) return;
+    try {
+      await navigator.clipboard.writeText(translatedText);
+      setCopiedTranslation(true);
+      setTimeout(() => {
+        if (isMountedRef.current) setCopiedTranslation(false);
+      }, 1500);
     } catch {
       // ignore
     }
@@ -742,12 +903,12 @@ export default function OcrPage() {
         <button
           onClick={startScreenCapture}
           disabled={isCapturingScreen || isOcrLoading}
-          className="focus-ring whitespace-nowrap inline-flex items-center gap-2 bg-ai-600 hover:bg-ai-700 disabled:opacity-50 text-white text-sm font-medium rounded-lg px-5 py-3 shadow transition-colors cursor-pointer disabled:cursor-not-allowed"
+          className="kotoba-btn focus-ring whitespace-nowrap inline-flex items-center gap-2 bg-ai-600 hover:bg-ai-700 disabled:opacity-50 text-white text-sm font-medium rounded-lg px-5 py-3 shadow cursor-pointer disabled:cursor-not-allowed"
         >
           {isCapturingScreen ? (
             <Loader2 size={16} className="animate-spin" />
           ) : (
-            <Camera size={16} />
+            <Camera size={16} className="kotoba-icon-camera" />
           )}
           <span>Capture Screen Text</span>
           <span className="hidden sm:inline-block text-[11px] opacity-75 bg-white/20 px-1.5 py-0.5 rounded ml-0.5 font-mono">
@@ -760,30 +921,30 @@ export default function OcrPage() {
       <div className="flex gap-2 mb-5">
         <button
           onClick={() => setMode("screen")}
-          className={`focus-ring inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium rounded-full px-4 py-1.5 border transition-colors ${mode === "screen"
+          className={`kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium rounded-full px-4 py-1.5 border ${mode === "screen"
             ? "bg-ai-600 border-ai-600 text-white"
             : "border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/60 hover:border-ai-300"
             }`}
         >
-          <Monitor size={14} /> Screen Region Capture
+          <Monitor size={14} className="kotoba-icon-lift" /> Screen Region Capture
         </button>
         <button
           onClick={() => setMode("upload")}
-          className={`focus-ring inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium rounded-full px-4 py-1.5 border transition-colors ${mode === "upload"
+          className={`kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium rounded-full px-4 py-1.5 border ${mode === "upload"
             ? "bg-ai-600 border-ai-600 text-white"
             : "border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/60 hover:border-ai-300"
             }`}
         >
-          <Upload size={14} /> Upload Image (JPG/PNG)
+          <Upload size={14} className="kotoba-icon-upload" /> Upload Image (JPG/PNG)
         </button>
         <button
           onClick={() => setMode("extractor")}
-          className={`focus-ring inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium rounded-full px-4 py-1.5 border transition-colors ${mode === "extractor"
+          className={`kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium rounded-full px-4 py-1.5 border ${mode === "extractor"
             ? "bg-ai-600 border-ai-600 text-white"
             : "border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/60 hover:border-ai-300"
             }`}
         >
-          <FileText size={14} /> Manual Text Extractor
+          <FileText size={14} className="kotoba-icon-lift" /> Manual Text Extractor
         </button>
       </div>
 
@@ -805,16 +966,18 @@ export default function OcrPage() {
                 จากที่ใดก็ได้ หรือคลิกปุ่ม <strong>&quot;Capture Screen Text&quot;</strong>
               </li>
               <li>
-                หน้าจอจะมืดลง ให้<strong>คลิกเมาส์ค้างแล้วลากครอบข้อความ</strong>ที่ต้องการ
+                หน้าจอจะมืดลง ให้<strong>คลิกเมาส์ค้างแล้วลากครอบข้อความ</strong>ที่ต้องการ (ลากใหม่ได้จนกว่าจะพอดี)
               </li>
               <li>
-                กดปุ่ม <strong>Capture Text</strong> หรือกด{" "}
+                กดปุ่ม <strong>✓ จับข้อความ</strong> หรือกด{" "}
                 <kbd className="px-1.5 py-0.5 rounded bg-ink/5 dark:bg-white/5 border border-line dark:border-line-dark font-mono">
                   Enter
                 </kbd>{" "}
-                เพื่ออ่านข้อความด้วย Gemini OCR
+                เพื่อเริ่มอ่านข้อความ
               </li>
-              <li>ตรวจสอบและแก้ไขข้อความในหน้าต่างผลลัพธ์ แล้วกดยืนยันเพื่อนำไปแปลภาษา</li>
+              <li>
+                ตรวจสอบและแก้ไขข้อความในหน้าต่างผลลัพธ์ แล้วกดยืนยันเพื่อนำไปแปลภาษา
+              </li>
             </ol>
           ) : (
             <ol className="text-xs text-ink-soft dark:text-ink-dark/70 space-y-2 list-decimal list-inside leading-relaxed">
@@ -869,12 +1032,13 @@ export default function OcrPage() {
                 if (f) handleFileSelect(f);
               }}
               onClick={() => fileInputRef.current?.click()}
-              className={`cursor-pointer w-full flex flex-col items-center justify-center gap-2.5 border-2 border-dashed rounded-xl py-10 transition-colors ${isDragOver
+              data-drag-over={isDragOver ? "true" : "false"}
+              className={`kotoba-dropzone cursor-pointer w-full flex flex-col items-center justify-center gap-2.5 border-2 border-dashed rounded-xl py-10 transition-colors ${isDragOver
                 ? "border-ai-500 bg-ai-50/50 dark:bg-ai-700/20 text-ai-600"
                 : "border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/60 hover:border-ai-300 hover:text-ai-600"
                 }`}
             >
-              <Upload size={24} />
+              <Upload size={24} className="kotoba-icon-upload" />
               <div className="text-center">
                 <span className="text-sm font-medium">
                   คลิกเพื่อเลือกรูปภาพ หรือลากไฟล์มาวางที่นี่
@@ -896,27 +1060,27 @@ export default function OcrPage() {
                 <button
                   onClick={clearUploadedImage}
                   aria-label="ลบรูปภาพ"
-                  className="focus-ring absolute -top-2 -right-2 bg-paper dark:bg-paper-dark border border-line dark:border-line-dark rounded-full p-1 text-ink-soft hover:text-vermilion shadow"
+                  className="kotoba-btn focus-ring absolute -top-2 -right-2 bg-paper dark:bg-paper-dark border border-line dark:border-line-dark rounded-full p-1 text-ink-soft hover:text-vermilion shadow"
                 >
-                  <X size={14} />
+                  <X size={14} className="kotoba-icon-close" />
                 </button>
               </div>
               <div className="mt-4 flex items-center gap-2">
                 <button
                   onClick={handleExtractFromUploadedImage}
                   disabled={isOcrLoading}
-                  className="focus-ring inline-flex items-center gap-1.5 bg-ai-600 hover:bg-ai-700 disabled:opacity-60 text-white text-sm font-medium rounded-lg px-4 py-2 transition-colors cursor-pointer"
+                  className="kotoba-btn focus-ring inline-flex items-center gap-1.5 bg-ai-600 hover:bg-ai-700 disabled:opacity-60 text-white text-sm font-medium rounded-lg px-4 py-2 cursor-pointer"
                 >
                   {isOcrLoading ? (
                     <Loader2 size={15} className="animate-spin" />
                   ) : (
-                    <ScanText size={15} />
+                    <ScanText size={15} className="kotoba-icon-scan" />
                   )}
                   Extract Text from Image
                 </button>
                 <button
                   onClick={() => fileInputRef.current?.click()}
-                  className="focus-ring text-xs text-ink-soft dark:text-ink-dark/60 hover:text-ink dark:hover:text-ink-dark px-3 py-2 rounded-lg border border-line dark:border-line-dark"
+                  className="kotoba-btn focus-ring text-xs text-ink-soft dark:text-ink-dark/60 hover:text-ink dark:hover:text-ink-dark px-3 py-2 rounded-lg border border-line dark:border-line-dark"
                 >
                   เลือกภาพใหม่
                 </button>
@@ -928,39 +1092,67 @@ export default function OcrPage() {
 
       {/* Loading Animation during OCR */}
       {isOcrLoading && (
-        <div className="mb-5 p-4 rounded-xl border border-ai-200 dark:border-ai-700 bg-ai-50 dark:bg-ai-700/20 flex items-center justify-between gap-3 text-ai-700 dark:text-ai-200 text-sm animate-pulse">
-          <div className="flex items-center gap-3">
-            <Loader2 size={18} className="animate-spin text-ai-600 dark:text-ai-300" />
-            <span>กำลังอ่านข้อความจากพื้นที่ที่เลือก...</span>
+        <div className="kotoba-reveal mb-5 p-4 rounded-xl border border-ai-200 dark:border-ai-700 bg-ai-50/80 dark:bg-ai-700/20 space-y-2.5 text-ai-700 dark:text-ai-200 text-sm">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <Loader2 size={18} className="animate-spin text-ai-600 dark:text-ai-300" />
+              <span>กำลังอ่านข้อความจากพื้นที่ที่เลือก...</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => cancelActiveOcrRequest(true)}
+              className="kotoba-btn focus-ring text-xs font-medium px-2.5 py-1 rounded border border-ai-300 dark:border-ai-600 hover:bg-ai-100 dark:hover:bg-ai-700/40"
+            >
+              ยกเลิก
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => cancelActiveOcrRequest(true)}
-            className="focus-ring text-xs font-medium px-2.5 py-1 rounded border border-ai-300 dark:border-ai-600 hover:bg-ai-100 dark:hover:bg-ai-700/40 transition-colors"
-          >
-            ยกเลิก
-          </button>
+          <div className="h-1 w-full rounded-full bg-ai-200/70 dark:bg-ai-700/50 overflow-hidden">
+            <div className="kotoba-progress-indeterminate h-full w-1/2 rounded-full bg-ai-600 dark:bg-ai-300" />
+          </div>
         </div>
       )}
 
       {/* Error Banner */}
       {ocrError && (
-        <div className="mb-5 p-4 rounded-xl border border-vermilion/30 bg-vermilion/10 text-vermilion text-sm flex items-start justify-between gap-3">
+        <div className="kotoba-reveal mb-5 p-4 rounded-xl border border-vermilion/30 bg-vermilion/10 text-vermilion text-sm flex items-start justify-between gap-3">
           <div>
             <p className="font-medium">เกิดข้อผิดพลาดในการอ่านข้อความ</p>
             <p className="text-xs mt-0.5">{ocrError}</p>
           </div>
-          <button onClick={() => setOcrError(null)} className="p-1 hover:opacity-80">
-            <X size={15} />
+          <button onClick={() => setOcrError(null)} className="kotoba-btn focus-ring p-1 rounded hover:opacity-80">
+            <X size={15} className="kotoba-icon-close" />
           </button>
         </div>
       )}
 
       {/* Textarea: Review & Edit Extracted Text */}
       <div className="border border-line dark:border-line-dark rounded-xl bg-paper dark:bg-paper-dark overflow-hidden shadow-sm">
-        <div className="px-4 py-2.5 border-b border-line dark:border-line-dark flex items-center justify-between text-xs text-ink-soft dark:text-ink-dark/60">
-          <span>ข้อความที่ได้จาก Text Extractor / OCR (สามารถพิมพ์หรือแก้ไขได้ที่นี่)</span>
-          <span>{text.length} ตัวอักษร</span>
+        <div className="px-4 py-2.5 border-b border-line dark:border-line-dark flex flex-wrap items-center justify-between gap-2 text-xs text-ink-soft dark:text-ink-dark/60">
+          <div className="flex flex-wrap items-center gap-2">
+            <span>ข้อความที่ได้จาก Text Extractor / OCR (สามารถพิมพ์หรือแก้ไขได้ที่นี่)</span>
+            {isElectron && lastElectronJobMeta && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-ai-50 dark:bg-ai-700/30 text-ai-700 dark:text-ai-200 border border-ai-200 dark:border-ai-600">
+                {lastElectronJobMeta.engine === "windows" ? "Windows OCR" : "Gemini"}
+                {typeof lastElectronJobMeta.durationMs === "number"
+                  ? ` · ${(lastElectronJobMeta.durationMs / 1000).toFixed(2)}s`
+                  : ""}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            {isElectron && lastElectronJobMeta && (
+              <button
+                type="button"
+                disabled={isOcrLoading || !lastElectronJobMeta.hasRetainedCrop}
+                onClick={handleRereadWithGemini}
+                className="kotoba-btn focus-ring inline-flex items-center gap-1 text-[11px] font-medium px-2 py-1 rounded-md border border-ai-300 dark:border-ai-500 text-ai-700 dark:text-ai-200 hover:bg-ai-50 dark:hover:bg-ai-700/20 disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <Sparkles size={12} className="kotoba-icon-sparkle" />
+                อ่านใหม่ด้วย AI (Gemini)
+              </button>
+            )}
+            <span>{text.length} ตัวอักษร</span>
+          </div>
         </div>
 
         <textarea
@@ -975,18 +1167,26 @@ export default function OcrPage() {
           <button
             onClick={() => runDirectTranslate("Japanese")}
             disabled={translating || !text.trim()}
-            className="focus-ring inline-flex items-center gap-1.5 bg-ai-600 hover:bg-ai-700 text-white text-xs sm:text-sm font-medium rounded-lg px-3.5 py-2 disabled:opacity-50 transition-colors cursor-pointer disabled:cursor-not-allowed"
+            className="kotoba-btn focus-ring inline-flex items-center gap-1.5 bg-ai-600 hover:bg-ai-700 text-white text-xs sm:text-sm font-medium rounded-lg px-3.5 py-2 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
           >
-            {translating ? <Loader2 size={14} className="animate-spin" /> : <LanguagesIcon />}
+            {translating ? (
+              <Loader2 size={14} className="animate-spin" />
+            ) : (
+              <LanguagesIcon className="kotoba-icon-translate" />
+            )}
             Translation for Japan
           </button>
 
           <button
             onClick={() => runDirectTranslate("English")}
             disabled={translating || !text.trim()}
-            className="focus-ring inline-flex items-center gap-1.5 text-xs sm:text-sm text-ai-700 dark:text-ai-200 border border-ai-300 dark:border-ai-500 rounded-lg px-3.5 py-2 hover:bg-ai-50 dark:hover:bg-ai-700/20 disabled:opacity-50 transition-colors cursor-pointer disabled:cursor-not-allowed"
+            className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs sm:text-sm text-ai-700 dark:text-ai-200 border border-ai-300 dark:border-ai-500 rounded-lg px-3.5 py-2 hover:bg-ai-50 dark:hover:bg-ai-700/20 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
           >
-            {translating ? <Loader2 size={14} className="animate-spin" /> : <LanguagesIcon />}
+            {translating ? (
+              <Loader2 size={14} className="animate-spin" />
+            ) : (
+              <LanguagesIcon className="kotoba-icon-translate" />
+            )}
             Translation for English
           </button>
 
@@ -995,10 +1195,14 @@ export default function OcrPage() {
           <button
             onClick={handleCopy}
             disabled={!text}
-            className="focus-ring inline-flex items-center gap-1.5 text-xs text-ink-soft dark:text-ink-dark/60 hover:text-ink dark:hover:text-ink-dark px-2.5 py-2 rounded-lg border border-line dark:border-line-dark disabled:opacity-40"
+            className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs text-ink-soft dark:text-ink-dark/60 hover:text-ink dark:hover:text-ink-dark px-2.5 py-2 rounded-lg border border-line dark:border-line-dark disabled:opacity-40"
           >
-            {copied ? <Check size={14} className="text-emerald-500" /> : <Copy size={14} />}
-            Copy Text
+            {copied ? (
+              <Check size={14} className="text-emerald-500 kotoba-icon-success-pop" />
+            ) : (
+              <Copy size={14} className="kotoba-icon-copy" />
+            )}
+            {copied ? "Copied" : "Copy Text"}
           </button>
 
           <button
@@ -1006,9 +1210,13 @@ export default function OcrPage() {
               setText("");
               setTranslationData(null);
               setVocabResult(null);
+              setLastElectronJobMeta(null);
+              if (typeof window !== "undefined" && window.electronAPI?.clearRetainedOcrCrop) {
+                void window.electronAPI.clearRetainedOcrCrop();
+              }
             }}
             disabled={!text}
-            className="focus-ring text-xs text-ink-soft dark:text-ink-dark/60 hover:text-vermilion px-2.5 py-2 disabled:opacity-40"
+            className="kotoba-btn focus-ring text-xs text-ink-soft dark:text-ink-dark/60 hover:text-vermilion px-2.5 py-2 rounded-lg disabled:opacity-40"
           >
             Clear
           </button>
@@ -1017,25 +1225,28 @@ export default function OcrPage() {
 
       {/* Translation Error Banner */}
       {translateError && (
-        <div className="mt-4 p-4 rounded-xl border border-vermilion/30 bg-vermilion/10 text-vermilion text-sm">
+        <div className="kotoba-reveal mt-4 p-4 rounded-xl border border-vermilion/30 bg-vermilion/10 text-vermilion text-sm">
           {translateError}
         </div>
       )}
 
       {/* Translation Result Card (if user translates here) */}
       {translationData && (
-        <div className="mt-6 border border-line dark:border-line-dark rounded-xl bg-paper dark:bg-paper-dark overflow-hidden shadow-sm">
+        <div className="kotoba-reveal mt-6 border border-line dark:border-line-dark rounded-xl bg-paper dark:bg-paper-dark overflow-hidden shadow-sm">
           <div className="flex items-center justify-between px-5 py-3 border-b border-line dark:border-line-dark bg-ai-50/50 dark:bg-ai-700/10">
             <span className="text-xs uppercase tracking-wide font-medium text-ai-700 dark:text-ai-300">
               {translationData.sourceLanguage} → {translationData.targetLanguage}
             </span>
             <button
-              onClick={async () => {
-                await navigator.clipboard.writeText(translationData.translatedText);
-              }}
-              className="focus-ring text-xs text-ink-soft hover:text-ai-600 rounded px-2 py-1"
+              onClick={() => void handleCopyTranslation(translationData.translatedText)}
+              className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs text-ink-soft hover:text-ai-600 dark:text-ink-dark/60 dark:hover:text-ai-300 rounded px-2 py-1"
             >
-              Copy Translation
+              {copiedTranslation ? (
+                <Check size={13} className="text-emerald-500 kotoba-icon-success-pop" />
+              ) : (
+                <Copy size={13} className="kotoba-icon-copy" />
+              )}
+              {copiedTranslation ? "Copied" : "Copy Translation"}
             </button>
           </div>
           <div className="p-5 sm:p-6 space-y-4">
@@ -1048,13 +1259,17 @@ export default function OcrPage() {
             <div className="pt-3 border-t border-line dark:border-line-dark flex flex-wrap gap-2">
               <button
                 onClick={handleSaveText}
-                className="focus-ring inline-flex items-center gap-1.5 text-xs font-medium rounded-lg border border-ai-300 dark:border-ai-500 text-ai-700 dark:text-ai-100 px-3.5 py-2 hover:bg-ai-50 dark:hover:bg-ai-700/20"
+                className={`kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium rounded-lg border border-ai-300 dark:border-ai-500 text-ai-700 dark:text-ai-100 px-3.5 py-2 hover:bg-ai-50 dark:hover:bg-ai-700/20 ${
+                  savedTextSuccess ? "kotoba-feedback-pop bg-ai-50 dark:bg-ai-700/20" : ""
+                }`}
               >
                 {savedTextSuccess ? "บันทึกแล้ว ✓" : "บันทึกข้อความ (Save Text)"}
               </button>
               <button
                 onClick={handleAddFlashcard}
-                className="focus-ring inline-flex items-center gap-1.5 text-xs font-medium rounded-lg border border-vermilion/40 text-vermilion px-3.5 py-2 hover:bg-vermilion/10"
+                className={`kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium rounded-lg border border-vermilion/40 text-vermilion px-3.5 py-2 hover:bg-vermilion/10 ${
+                  savedCard ? "kotoba-feedback-pop bg-vermilion/10" : ""
+                }`}
               >
                 {savedCard ? "เพิ่มลง Flashcards แล้ว ✓" : "สร้าง Flashcard"}
               </button>
@@ -1076,6 +1291,10 @@ export default function OcrPage() {
       {modalText !== null && (
         <OcrResultModal
           initialText={modalText}
+          engineMeta={isElectron ? lastElectronJobMeta : null}
+          isRereading={isElectron && isOcrLoading}
+          rereadError={isElectron ? ocrError : null}
+          onRereadWithGemini={isElectron ? handleRereadWithGemini : undefined}
           onConfirm={handleModalConfirm}
           onCaptureAgain={handleModalCaptureAgain}
           onCancel={handleModalCancel}
@@ -1085,7 +1304,7 @@ export default function OcrPage() {
   );
 }
 
-function LanguagesIcon() {
+function LanguagesIcon({ className }: { className?: string }) {
   return (
     <svg
       xmlns="http://www.w3.org/2000/svg"
@@ -1097,6 +1316,7 @@ function LanguagesIcon() {
       strokeWidth="2"
       strokeLinecap="round"
       strokeLinejoin="round"
+      className={className}
     >
       <path d="m5 8 6 6" />
       <path d="m4 14 6-6 2-3" />

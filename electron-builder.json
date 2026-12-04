@@ -60,6 +60,13 @@
         "!.env*",
         "!**/.env*"
       ]
+    },
+    {
+      "from": "electron/resources",
+      "to": "ocr",
+      "filter": [
+        "win-ocr-worker.ps1"
+      ]
     }
   ],
   "win": {

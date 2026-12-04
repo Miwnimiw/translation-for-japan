@@ -25,9 +25,13 @@ function CopyButton({ text }: { text: string }) {
           // clipboard API unavailable — fail silently, non-critical
         }
       }}
-      className="focus-ring inline-flex items-center gap-1.5 text-xs text-ink-soft dark:text-ink-dark/60 hover:text-ai-600 dark:hover:text-ai-300 rounded px-2 py-1"
+      className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs text-ink-soft dark:text-ink-dark/60 hover:text-ai-600 dark:hover:text-ai-300 rounded px-2 py-1"
     >
-      {copied ? <Check size={13} /> : <Copy size={13} />}
+      {copied ? (
+        <Check size={13} className="text-emerald-500 kotoba-icon-success-pop" />
+      ) : (
+        <Copy size={13} className="kotoba-icon-copy" />
+      )}
       {copied ? "Copied" : "Copy"}
     </button>
   );
@@ -67,7 +71,7 @@ export default function ResultCard({
   const isJP = result.sourceLanguage === "Japanese";
 
   return (
-    <div className="border border-line dark:border-line-dark rounded-lg bg-paper dark:bg-paper-dark">
+    <div className="kotoba-reveal border border-line dark:border-line-dark rounded-lg bg-paper dark:bg-paper-dark">
       <div className="p-5 sm:p-6 border-b border-line dark:border-line-dark">
         {result.uncertain && (
           <div className="mb-3 flex items-center gap-2 text-xs text-vermilion bg-vermilion/10 rounded px-3 py-2">
@@ -122,17 +126,27 @@ export default function ResultCard({
           <button
             onClick={onSaveVocabulary}
             disabled={savedVocabulary}
-            className="focus-ring inline-flex items-center gap-1.5 text-xs font-medium rounded border border-ai-300 dark:border-ai-500 text-ai-700 dark:text-ai-100 px-3 py-1.5 hover:bg-ai-50 dark:hover:bg-ai-700/20 disabled:opacity-50 disabled:cursor-default transition-colors"
+            className={`kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium rounded border border-ai-300 dark:border-ai-500 text-ai-700 dark:text-ai-100 px-3 py-1.5 hover:bg-ai-50 dark:hover:bg-ai-700/20 disabled:opacity-50 disabled:cursor-default ${
+              savedVocabulary ? "kotoba-feedback-pop" : ""
+            }`}
           >
-            <BookmarkPlus size={14} />
+            <BookmarkPlus
+              size={14}
+              className={savedVocabulary ? "kotoba-icon-success-pop" : "kotoba-icon-bookmark"}
+            />
             {savedVocabulary ? "Saved to Vocabulary" : "Save Vocabulary"}
           </button>
           <button
             onClick={onAddFlashcard}
             disabled={savedFlashcard}
-            className="focus-ring inline-flex items-center gap-1.5 text-xs font-medium rounded border border-vermilion/40 text-vermilion px-3 py-1.5 hover:bg-vermilion/10 disabled:opacity-50 disabled:cursor-default transition-colors"
+            className={`kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium rounded border border-vermilion/40 text-vermilion px-3 py-1.5 hover:bg-vermilion/10 disabled:opacity-50 disabled:cursor-default ${
+              savedFlashcard ? "kotoba-feedback-pop" : ""
+            }`}
           >
-            <Layers size={14} />
+            <Layers
+              size={14}
+              className={savedFlashcard ? "kotoba-icon-success-pop" : "kotoba-icon-layers"}
+            />
             {savedFlashcard ? "Added to Flashcards" : "Add to Flashcards"}
           </button>
         </div>

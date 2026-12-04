@@ -21,13 +21,20 @@
         cursor: crosshair;
       }
 
-      #canvas {
+      #backdrop {
         position: fixed;
-        top: 0;
-        left: 0;
-        width: 100%;
-        height: 100%;
-        cursor: crosshair;
+        inset: 0;
+        background: rgba(0, 0, 0, 0.42);
+        pointer-events: none;
+      }
+
+      #selection-box {
+        position: fixed;
+        display: none;
+        border: 2px solid #3b82f6;
+        background: transparent;
+        box-shadow: 0 0 0 99999px rgba(0, 0, 0, 0.42);
+        pointer-events: none;
       }
 
       #hint {
@@ -35,15 +42,27 @@
         bottom: 32px;
         left: 50%;
         transform: translateX(-50%);
-        background: rgba(0, 0, 0, 0.75);
+        background: rgba(0, 0, 0, 0.78);
         color: #fff;
         font-family: "Segoe UI", sans-serif;
-        font-size: 14px;
-        padding: 8px 20px;
+        font-size: 13px;
+        padding: 8px 18px;
         border-radius: 20px;
         pointer-events: none;
         white-space: nowrap;
-        backdrop-filter: blur(8px);
+      }
+
+      #size-badge {
+        position: fixed;
+        display: none;
+        background: rgba(0, 0, 0, 0.78);
+        color: #fff;
+        font-family: "Segoe UI", monospace;
+        font-size: 12px;
+        padding: 3px 8px;
+        border-radius: 4px;
+        pointer-events: none;
+        z-index: 10;
       }
 
       #confirm-btn {
@@ -52,199 +71,216 @@
         background: #3b82f6;
         color: #fff;
         font-family: "Segoe UI", sans-serif;
-        font-size: 14px;
+        font-size: 13px;
         font-weight: 600;
         border: none;
         border-radius: 8px;
-        padding: 8px 20px;
+        padding: 7px 16px;
         cursor: pointer;
-        pointer-events: all;
+        pointer-events: auto;
         box-shadow: 0 4px 16px rgba(59, 130, 246, 0.5);
-        z-index: 9999;
+        z-index: 20;
         transition: background 0.15s;
       }
 
       #confirm-btn:hover {
         background: #2563eb;
       }
-
-      #size-badge {
-        position: fixed;
-        display: none;
-        background: rgba(0, 0, 0, 0.7);
-        color: #fff;
-        font-family: "Segoe UI", monospace;
-        font-size: 12px;
-        padding: 3px 8px;
-        border-radius: 4px;
-        pointer-events: none;
-        z-index: 9999;
-      }
     </style>
   </head>
   <body>
-    <canvas id="canvas"></canvas>
-    <div id="hint">ลากเมาส์เพื่อเลือกพื้นที่ &nbsp;|&nbsp; Enter = ยืนยัน &nbsp;|&nbsp; Esc = ยกเลิก</div>
+    <div id="backdrop"></div>
+    <div id="selection-box"></div>
+    <div id="hint">ลากเมาส์เพื่อเลือกพื้นที่ &nbsp;|&nbsp; Enter / ✓ จับข้อความ = ยืนยัน &nbsp;|&nbsp; Esc / คลิกขวา = ยกเลิก</div>
     <div id="size-badge"></div>
-    <button id="confirm-btn">✓ จับข้อความ</button>
+    <button id="confirm-btn" type="button">✓ จับข้อความ</button>
 
     <script>
-      const canvas = document.getElementById("canvas");
-      const ctx = canvas.getContext("2d");
+      const backdrop = document.getElementById("backdrop");
+      const selectionBox = document.getElementById("selection-box");
       const hint = document.getElementById("hint");
-      const confirmBtn = document.getElementById("confirm-btn");
       const sizeBadge = document.getElementById("size-badge");
+      const confirmBtn = document.getElementById("confirm-btn");
 
-      let screenshotImg = null;
+      const MIN_SELECTION_PX = 10;
+      const BLUR_GRACE_MS = 150;
+
+      let activeToken = null;
+      let armedAt = 0;
       let isDragging = false;
-      let startX = 0,
-        startY = 0,
-        endX = 0,
-        endY = 0;
       let hasSelection = false;
-      let isFinalized = false;
+      let isFinalized = true;
+      let startX = 0;
+      let startY = 0;
+      let endX = 0;
+      let endY = 0;
+      let rafId = 0;
+      let paintRafId = 0;
 
-      function releaseCanvas(targetCanvas) {
-        if (!targetCanvas) return;
-        const targetCtx = targetCanvas.getContext("2d");
-        if (targetCtx) {
-          targetCtx.clearRect(0, 0, targetCanvas.width, targetCanvas.height);
+      function getRect() {
+        const x = Math.min(startX, endX);
+        const y = Math.min(startY, endY);
+        const width = Math.abs(endX - startX);
+        const height = Math.abs(endY - startY);
+        return { x, y, width, height };
+      }
+
+      function clearVisuals(hideAll) {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
         }
-        targetCanvas.width = 0;
-        targetCanvas.height = 0;
-      }
-
-      function releaseImage(img) {
-        if (!img) return;
-        img.onload = null;
-        img.onerror = null;
-        img.src = "";
-      }
-
-      function releaseOverlayResources(offscreenCanvas) {
-        window.removeEventListener("resize", resizeCanvas);
-        releaseCanvas(offscreenCanvas);
-        releaseImage(screenshotImg);
-        screenshotImg = null;
-        releaseCanvas(canvas);
-      }
-
-      // Resize canvas to window
-      function resizeCanvas() {
-        if (isFinalized) return;
-        canvas.width = window.innerWidth;
-        canvas.height = window.innerHeight;
-        draw();
-      }
-
-      window.addEventListener("resize", resizeCanvas);
-      resizeCanvas();
-
-      // ── Receive screenshot from main ──────────────────────────────────────
-      window.overlayAPI.onScreenshotReady((dataURL) => {
-        if (isFinalized) return;
-        releaseImage(screenshotImg);
-        screenshotImg = null;
-        const img = new Image();
-        img.onload = () => {
-          if (isFinalized) {
-            releaseImage(img);
-            return;
-          }
-          screenshotImg = img;
-          draw();
-        };
-        img.src = dataURL;
-      });
-
-      // ── Drawing ───────────────────────────────────────────────────────────
-      function draw() {
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-        // Draw screenshot
-        if (screenshotImg) {
-          ctx.drawImage(screenshotImg, 0, 0, canvas.width, canvas.height);
-        }
-
-        // Dim overlay
-        ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-        if (!hasSelection && !isDragging) return;
-
-        const rect = getRect();
-        if (rect.w <= 0 || rect.h <= 0) return;
-
-        // Clear selection (show original)
-        if (screenshotImg) {
-          ctx.drawImage(
-            screenshotImg,
-            (rect.x / canvas.width) * screenshotImg.width,
-            (rect.y / canvas.height) * screenshotImg.height,
-            (rect.w / canvas.width) * screenshotImg.width,
-            (rect.h / canvas.height) * screenshotImg.height,
-            rect.x,
-            rect.y,
-            rect.w,
-            rect.h
-          );
+        selectionBox.style.display = "none";
+        sizeBadge.style.display = "none";
+        confirmBtn.style.display = "none";
+        if (hideAll) {
+          backdrop.style.display = "none";
+          hint.style.display = "none";
         } else {
-          ctx.clearRect(rect.x, rect.y, rect.w, rect.h);
+          backdrop.style.display = "block";
+          hint.style.display = "block";
+        }
+      }
+
+      function positionConfirmButton(rect) {
+        confirmBtn.style.display = "block";
+        const btnW = confirmBtn.offsetWidth || 120;
+        const btnH = confirmBtn.offsetHeight || 34;
+        const idealX = rect.x + rect.width - btnW;
+        const btnX = Math.max(8, Math.min(idealX, window.innerWidth - btnW - 8));
+        const belowY = rect.y + rect.height + 10;
+        const aboveY = rect.y - btnH - 10;
+        const btnY =
+          belowY + btnH <= window.innerHeight - 8
+            ? belowY
+            : aboveY >= 8
+              ? aboveY
+              : Math.max(8, window.innerHeight - btnH - 8);
+        confirmBtn.style.left = `${btnX}px`;
+        confirmBtn.style.top = `${btnY}px`;
+      }
+
+      function renderSelection() {
+        rafId = 0;
+        if (isFinalized || (!isDragging && !hasSelection)) return;
+        const rect = getRect();
+        if (rect.width < 2 && rect.height < 2) {
+          selectionBox.style.display = "none";
+          sizeBadge.style.display = "none";
+          confirmBtn.style.display = "none";
+          backdrop.style.display = "block";
+          return;
         }
 
-        // Selection border
-        ctx.strokeStyle = "#3b82f6";
-        ctx.lineWidth = 2;
-        ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
+        backdrop.style.display = "none";
+        selectionBox.style.display = "block";
+        selectionBox.style.left = `${rect.x}px`;
+        selectionBox.style.top = `${rect.y}px`;
+        selectionBox.style.width = `${rect.width}px`;
+        selectionBox.style.height = `${rect.height}px`;
 
-        // Corner handles
-        const hs = 6;
-        ctx.fillStyle = "#3b82f6";
-        const corners = [
-          [rect.x, rect.y],
-          [rect.x + rect.w, rect.y],
-          [rect.x, rect.y + rect.h],
-          [rect.x + rect.w, rect.y + rect.h],
-        ];
-        for (const [cx, cy] of corners) {
-          ctx.fillRect(cx - hs / 2, cy - hs / 2, hs, hs);
-        }
-
-        // Size badge
         sizeBadge.style.display = "block";
-        sizeBadge.textContent = `${Math.round(rect.w)} × ${Math.round(rect.h)}`;
-        const badgeX = Math.min(rect.x + rect.w - 80, canvas.width - 90);
-        const badgeY = rect.y > 20 ? rect.y - 22 : rect.y + rect.h + 6;
+        sizeBadge.textContent = `${Math.round(rect.width)} × ${Math.round(rect.height)}`;
+        const badgeW = sizeBadge.offsetWidth || 72;
+        const badgeH = sizeBadge.offsetHeight || 22;
+        const badgeX = Math.max(6, Math.min(rect.x + rect.width - badgeW, window.innerWidth - badgeW - 6));
+        const badgeY =
+          rect.y - badgeH - 6 >= 6
+            ? rect.y - badgeH - 6
+            : Math.min(window.innerHeight - badgeH - 6, rect.y + rect.height + 6);
         sizeBadge.style.left = `${badgeX}px`;
         sizeBadge.style.top = `${badgeY}px`;
 
-        // Confirm button
-        if (hasSelection) {
-          confirmBtn.style.display = "block";
-          const btnX = Math.min(
-            rect.x + rect.w - 130,
-            canvas.width - 140
-          );
-          const btnY =
-            rect.y + rect.h + 10 < canvas.height - 50
-              ? rect.y + rect.h + 10
-              : rect.y - 46;
-          confirmBtn.style.left = `${Math.max(8, btnX)}px`;
-          confirmBtn.style.top = `${Math.max(8, btnY)}px`;
+        if (!isDragging && hasSelection) {
+          positionConfirmButton(rect);
+        } else {
+          confirmBtn.style.display = "none";
         }
       }
 
-      function getRect() {
-        return {
-          x: Math.min(startX, endX),
-          y: Math.min(startY, endY),
-          w: Math.abs(endX - startX),
-          h: Math.abs(endY - startY),
-        };
+      function scheduleRender() {
+        if (!rafId) {
+          rafId = requestAnimationFrame(renderSelection);
+        }
       }
 
-      // ── Mouse Events ──────────────────────────────────────────────────────
-      canvas.addEventListener("mousedown", (e) => {
+      function armOverlay(payload) {
+        if (paintRafId) {
+          cancelAnimationFrame(paintRafId);
+          paintRafId = 0;
+        }
+        activeToken = payload.token;
+        armedAt = performance.now();
+        isDragging = false;
+        hasSelection = false;
+        isFinalized = false;
+        startX = 0;
+        startY = 0;
+        endX = 0;
+        endY = 0;
+        clearVisuals(false);
+
+        const tokenForPaint = activeToken;
+        paintRafId = requestAnimationFrame(() => {
+          paintRafId = 0;
+          if (!isFinalized && activeToken === tokenForPaint) {
+            window.overlayAPI.painted(tokenForPaint);
+          }
+        });
+      }
+
+      function cancelCapture() {
+        if (isFinalized || !activeToken) return;
+        const token = activeToken;
+        isFinalized = true;
+        isDragging = false;
+        hasSelection = false;
+        activeToken = null;
+        clearVisuals(true);
+        window.overlayAPI.cancel(token);
+      }
+
+      function finishSelection(rect) {
+        if (isFinalized || !activeToken) return;
+        if (rect.width <= MIN_SELECTION_PX || rect.height <= MIN_SELECTION_PX) return;
+        const token = activeToken;
+        isFinalized = true;
+        isDragging = false;
+        hasSelection = false;
+        activeToken = null;
+        clearVisuals(true);
+        window.overlayAPI.sendRegion({
+          token,
+          x: rect.x,
+          y: rect.y,
+          width: rect.width,
+          height: rect.height,
+        });
+      }
+
+      confirmBtn.addEventListener("mousedown", (e) => {
+        e.stopPropagation();
+      });
+
+      confirmBtn.addEventListener("mouseup", (e) => {
+        e.stopPropagation();
+      });
+
+      confirmBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (!hasSelection) return;
+        finishSelection(getRect());
+      });
+
+      window.addEventListener("mousedown", (e) => {
+        if (isFinalized || !activeToken) return;
+        if (e.target === confirmBtn) return;
+        if (e.button === 2) {
+          e.preventDefault();
+          cancelCapture();
+          return;
+        }
+        if (e.button !== 0) return;
         isDragging = true;
         hasSelection = false;
         confirmBtn.style.display = "none";
@@ -252,82 +288,60 @@
         startY = e.clientY;
         endX = e.clientX;
         endY = e.clientY;
-        draw();
+        scheduleRender();
       });
 
-      canvas.addEventListener("mousemove", (e) => {
-        if (!isDragging) return;
+      window.addEventListener("mousemove", (e) => {
+        if (isFinalized || !isDragging) return;
         endX = e.clientX;
         endY = e.clientY;
-        draw();
+        scheduleRender();
       });
 
-      canvas.addEventListener("mouseup", (e) => {
-        if (!isDragging) return;
+      window.addEventListener("mouseup", (e) => {
+        if (isFinalized || !isDragging) return;
+        if (e.button !== 0) return;
         isDragging = false;
         endX = e.clientX;
         endY = e.clientY;
         const rect = getRect();
-        if (rect.w > 10 && rect.h > 10) {
+        if (rect.width > MIN_SELECTION_PX && rect.height > MIN_SELECTION_PX) {
           hasSelection = true;
+          scheduleRender();
+        } else {
+          // Ignore tiny accidental clicks; stay armed cleanly
+          hasSelection = false;
+          clearVisuals(false);
         }
-        draw();
       });
 
-      // ── Keyboard ──────────────────────────────────────────────────────────
-      function cancelCapture() {
-        if (isFinalized) return;
-        isFinalized = true;
-        releaseOverlayResources(null);
-        window.overlayAPI.cancel();
-      }
+      window.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        cancelCapture();
+      });
+
+      window.addEventListener("blur", () => {
+        if (isFinalized || !activeToken) return;
+        if (performance.now() - armedAt < BLUR_GRACE_MS) return;
+        cancelCapture();
+      });
 
       document.addEventListener("keydown", (e) => {
         if (e.key === "Escape") {
+          e.preventDefault();
           cancelCapture();
+          return;
         }
-        if (e.key === "Enter" && hasSelection) {
-          confirmCapture();
+        if (e.key === "Enter" && hasSelection && !isDragging) {
+          e.preventDefault();
+          finishSelection(getRect());
         }
       });
 
-      // ── Confirm Capture ───────────────────────────────────────────────────
-      confirmBtn.addEventListener("click", confirmCapture);
-
-      function confirmCapture() {
-        if (isFinalized) return;
-        const rect = getRect();
-        if (rect.w <= 0 || rect.h <= 0) return;
-        isFinalized = true;
-
-        // Crop from screenshot image at full physical resolution (sharper OCR on HiDPI)
-        const scaleX = screenshotImg ? screenshotImg.width / canvas.width : 1;
-        const scaleY = screenshotImg ? screenshotImg.height / canvas.height : 1;
-        const offscreen = document.createElement("canvas");
-        offscreen.width = Math.max(1, Math.round(rect.w * scaleX));
-        offscreen.height = Math.max(1, Math.round(rect.h * scaleY));
-        const octx = offscreen.getContext("2d");
-
-        if (screenshotImg && octx) {
-          // Map canvas coords → screenshot coords
-          octx.drawImage(
-            screenshotImg,
-            rect.x * scaleX,
-            rect.y * scaleY,
-            rect.w * scaleX,
-            rect.h * scaleY,
-            0,
-            0,
-            offscreen.width,
-            offscreen.height
-          );
-        }
-
-        const croppedDataURL = offscreen.toDataURL("image/png");
-        releaseOverlayResources(offscreen);
-        window.overlayAPI.sendRegion(croppedDataURL);
-      }
+      const unsubscribeArm = window.overlayAPI.onArm(armOverlay);
+      window.addEventListener("unload", () => {
+        unsubscribeArm();
+      });
     </script>
   </body>
 </html>
-

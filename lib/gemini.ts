@@ -4237,16 +4237,18 @@ export async function translateText(
 // Phase 3: OCR Text Extraction
 // -------------------------------------------------------------
 
-const OCR_SYSTEM_PROMPT = `You are a precision Optical Character Recognition (OCR) engine.
-Your task is to transcribe all visible text from the image region with maximum fidelity.
+const OCR_PIPELINE_VERSION = "ocr-v3";
+const OCR_MAX_OUTPUT_TOKENS = 1024;
+const OCR_USER_PROMPT = "Transcribe all visible text.";
 
+const OCR_SYSTEM_INSTRUCTION = `Precision OCR engine. Output ONLY raw transcribed text.
 Rules:
-1. Accurately transcribe Japanese (Kanji, Hiragana, Katakana), English, and Thai characters.
-2. Preserve original line breaks, paragraph structure, spacing, and punctuation marks exactly as they appear.
-3. DO NOT translate the text into Thai or any other language.
-4. DO NOT summarize, correct, rephrase, or add any notes, headers, or markdown formatting fences.
-5. If the image contains no readable text or is unclear, respond with an empty string. Never guess, invent, or hallucinate words.
-6. Output ONLY the raw transcribed text.`;
+1. Transcribe Japanese (Kanji, Hiragana, Katakana), English, and Thai accurately.
+2. For Japanese, strictly preserve exact small vs. full-size kana (ゃ/ゅ/ょ/っ/ぁ/ぃ/ぅ/ぇ/ぉ vs や/ゆ/よ/つ/あ/い/う/え/お), dakuten/handakuten (゛/゜), prolonged sound mark (ー), and punctuation (、/。).
+3. Preserve line breaks, spacing, paragraph structure, and punctuation.
+4. Never translate into Thai or any other language.
+5. Never summarize, rephrase, correct, or add notes, headers, or markdown fences.
+6. If no readable text exists or it is illegible, output an empty string; never guess or invent words.`;
 
 export async function extractTextFromImage(
   base64Data: string,
@@ -4261,6 +4263,7 @@ export async function extractTextFromImage(
     .digest("hex");
   const cacheKey = createDeterministicKey([
     "ocr",
+    OCR_PIPELINE_VERSION,
     effectiveModel,
     mimeType,
     imagePayloadHash,
@@ -4268,7 +4271,9 @@ export async function extractTextFromImage(
   const safeQuotaConfig = readQuotaConfigSafe();
   const tokenEstimate = estimateTaskTokenBudget({
     task: "ocr",
-    promptText: OCR_SYSTEM_PROMPT,
+    systemInstruction: OCR_SYSTEM_INSTRUCTION,
+    promptText: OCR_USER_PROMPT,
+    maxOutputTokens: OCR_MAX_OUTPUT_TOKENS,
     imageBuffer,
     base64Data,
     ocrFallbackInputTokens: safeQuotaConfig?.ocrFallbackInputTokens ?? null,
@@ -4285,14 +4290,21 @@ export async function extractTextFromImage(
     modelName: effectiveModel,
     tokenEstimate,
     execute: async (sharedSignal, reservation) => {
-      const model = getGeminiModel({ modelName: effectiveModel });
+      const model = getGeminiModel({
+        modelName: effectiveModel,
+        systemInstruction: OCR_SYSTEM_INSTRUCTION,
+        generationConfig: {
+          temperature: 0,
+          maxOutputTokens: OCR_MAX_OUTPUT_TOKENS,
+        },
+      });
 
       reservation.markDispatched();
       const result = await withTimeout(
         (attemptSignal) =>
           model.generateContent(
             [
-              { text: OCR_SYSTEM_PROMPT },
+              { text: OCR_USER_PROMPT },
               { inlineData: { data: base64Data, mimeType } },
             ],
             { signal: attemptSignal }

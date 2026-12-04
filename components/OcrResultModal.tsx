@@ -1,10 +1,23 @@
 "use client";
 
-import { useState } from "react";
-import { Check, Copy, ArrowRight, RotateCcw, X, FileText } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Check, Copy, ArrowRight, RotateCcw, X, FileText, Sparkles, Loader2 } from "lucide-react";
+
+export interface OcrModalEngineMeta {
+  jobId?: string;
+  engine: "windows" | "gemini";
+  durationMs?: number;
+  hasRetainedCrop: boolean;
+  fromCache?: boolean;
+  cacheMatchType?: "exact" | "perceptual";
+}
 
 interface OcrResultModalProps {
   initialText: string;
+  engineMeta?: OcrModalEngineMeta | null;
+  isRereading?: boolean;
+  rereadError?: string | null;
+  onRereadWithGemini?: () => void;
   onConfirm: (finalText: string) => void;
   onCaptureAgain: () => void;
   onCancel: () => void;
@@ -12,12 +25,21 @@ interface OcrResultModalProps {
 
 export default function OcrResultModal({
   initialText,
+  engineMeta = null,
+  isRereading = false,
+  rereadError = null,
+  onRereadWithGemini,
   onConfirm,
   onCaptureAgain,
   onCancel,
 }: OcrResultModalProps) {
   const [text, setText] = useState(initialText);
   const [copied, setCopied] = useState(false);
+
+  // Sync textarea when a 1-click AI re-read completes while the modal stays open.
+  useEffect(() => {
+    setText(initialText);
+  }, [initialText, engineMeta?.jobId]);
 
   async function handleCopy() {
     if (!text) return;
@@ -34,27 +56,53 @@ export default function OcrResultModal({
     onConfirm(text.trim());
   }
 
+  const canReread = Boolean(onRereadWithGemini && engineMeta?.hasRetainedCrop);
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in duration-150"
+      className="kotoba-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="ocr-modal-title"
     >
-      <div className="w-full max-w-lg bg-paper dark:bg-paper-dark border border-line dark:border-line-dark rounded-xl shadow-2xl p-6 flex flex-col gap-4">
+      <div className="kotoba-modal-panel w-full max-w-lg bg-paper dark:bg-paper-dark border border-line dark:border-line-dark rounded-xl shadow-2xl p-6 flex flex-col gap-4">
         {/* Header */}
-        <div className="flex items-start justify-between">
+        <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="p-2 rounded-lg bg-ai-50 dark:bg-ai-700/20 text-ai-600 dark:text-ai-300">
               <FileText size={20} />
             </div>
             <div>
-              <h2
-                id="ocr-modal-title"
-                className="font-display text-xl text-ink dark:text-ink-dark"
-              >
-                Text Extraction Complete
-              </h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2
+                  id="ocr-modal-title"
+                  className="font-display text-xl text-ink dark:text-ink-dark"
+                >
+                  Text Extraction Complete
+                </h2>
+                {engineMeta && (
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border ${
+                      engineMeta.engine === "gemini"
+                        ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                        : "bg-ai-50 dark:bg-ai-700/30 text-ai-700 dark:text-ai-200 border-ai-200 dark:border-ai-600"
+                    }`}
+                  >
+                    {engineMeta.engine === "windows" ? "Windows OCR" : "Gemini AI"}
+                    {typeof engineMeta.durationMs === "number"
+                      ? ` · ${(engineMeta.durationMs / 1000).toFixed(2)}s`
+                      : ""}
+                  </span>
+                )}
+                {engineMeta?.fromCache && (
+                  <span
+                    title="ตรวจพบภาพซ้ำจากแคชในเครื่อง — ไม่เสีย Gemini Token"
+                    className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30"
+                  >
+                    จากแคช (0 Token)
+                  </span>
+                )}
+              </div>
               <p className="text-xs text-ink-soft dark:text-ink-dark/60 mt-0.5">
                 ตรวจสอบและแก้ไขข้อความที่อ่านได้ ก่อนส่งไปยังระบบแปลภาษา
               </p>
@@ -63,23 +111,49 @@ export default function OcrResultModal({
           <button
             onClick={onCancel}
             aria-label="ปิดหน้าต่าง"
-            className="focus-ring p-1 text-ink-soft hover:text-ink dark:text-ink-dark/60 dark:hover:text-ink-dark rounded-lg transition-colors"
+            className="kotoba-btn focus-ring p-1 text-ink-soft hover:text-ink dark:text-ink-dark/60 dark:hover:text-ink-dark rounded-lg"
           >
-            <X size={18} />
+            <X size={18} className="kotoba-icon-close" />
           </button>
         </div>
 
+        {/* Inline AI Re-read Error (preserves existing OCR text) */}
+        {rereadError && (
+          <div className="px-3 py-2 rounded-lg border border-vermilion/30 bg-vermilion/10 text-vermilion text-xs">
+            อ่านใหม่ด้วย AI ไม่สำเร็จ: {rereadError}
+          </div>
+        )}
+
         {/* Editable Textarea */}
         <div className="flex flex-col gap-1.5">
-          <label className="text-xs font-medium text-ink-soft dark:text-ink-dark/70">
-            ข้อความที่ตรวจจับได้ (สามารถพิมพ์แก้ไขได้):
-          </label>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="text-xs font-medium text-ink-soft dark:text-ink-dark/70">
+              ข้อความที่ตรวจจับได้ (สามารถพิมพ์แก้ไขได้):
+            </label>
+            {onRereadWithGemini && engineMeta && (
+              <button
+                type="button"
+                disabled={isRereading || !canReread}
+                onClick={onRereadWithGemini}
+                title="ใช้ Gemini Vision อ่านภาพเดิมซ้ำเพื่อความแม่นยำสูงสุด (ไม่ต้องแคปใหม่)"
+                className="kotoba-btn focus-ring inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 rounded-md border border-ai-300 dark:border-ai-500 bg-ai-50/70 dark:bg-ai-700/20 text-ai-700 dark:text-ai-200 hover:bg-ai-100 dark:hover:bg-ai-700/40 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+              >
+                {isRereading ? (
+                  <Loader2 size={12} className="animate-spin" />
+                ) : (
+                  <Sparkles size={12} className="kotoba-icon-sparkle" />
+                )}
+                <span>{isRereading ? "กำลังอ่านใหม่ด้วย AI..." : "อ่านใหม่ด้วย AI (Gemini)"}</span>
+              </button>
+            )}
+          </div>
           <textarea
             value={text}
             onChange={(e) => setText(e.target.value)}
+            disabled={isRereading}
             rows={6}
             placeholder="ข้อความที่ตรวจจับได้จะปรากฏที่นี่..."
-            className="focus-ring w-full resize-y rounded-lg border border-line dark:border-line-dark bg-transparent px-3.5 py-3 text-sm text-ink dark:text-ink-dark placeholder:text-ink-soft/40 dark:placeholder:text-ink-dark/30 leading-relaxed font-sans"
+            className="focus-ring w-full resize-y rounded-lg border border-line dark:border-line-dark bg-transparent px-3.5 py-3 text-sm text-ink dark:text-ink-dark placeholder:text-ink-soft/40 dark:placeholder:text-ink-dark/30 leading-relaxed font-sans disabled:opacity-60"
           />
         </div>
 
@@ -88,17 +162,22 @@ export default function OcrResultModal({
           <div className="flex items-center gap-2">
             <button
               onClick={handleCopy}
-              disabled={!text.trim()}
-              className="focus-ring inline-flex items-center gap-1.5 text-xs text-ink-soft dark:text-ink-dark/60 hover:text-ink dark:hover:text-ink-dark border border-line dark:border-line-dark rounded-lg px-3 py-2 transition-colors disabled:opacity-40"
+              disabled={!text.trim() || isRereading}
+              className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs text-ink-soft dark:text-ink-dark/60 hover:text-ink dark:hover:text-ink-dark border border-line dark:border-line-dark rounded-lg px-3 py-2 disabled:opacity-40"
             >
-              {copied ? <Check size={14} className="text-emerald-500" /> : <Copy size={14} />}
+              {copied ? (
+                <Check size={14} className="text-emerald-500 kotoba-icon-success-pop" />
+              ) : (
+                <Copy size={14} className="kotoba-icon-copy" />
+              )}
               {copied ? "Copied" : "Copy"}
             </button>
             <button
               onClick={onCaptureAgain}
-              className="focus-ring inline-flex items-center gap-1.5 text-xs text-ai-700 dark:text-ai-300 hover:bg-ai-50 dark:hover:bg-ai-700/20 border border-ai-300 dark:border-ai-500 rounded-lg px-3 py-2 transition-colors"
+              disabled={isRereading}
+              className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs text-ai-700 dark:text-ai-300 hover:bg-ai-50 dark:hover:bg-ai-700/20 border border-ai-300 dark:border-ai-500 rounded-lg px-3 py-2 disabled:opacity-40"
             >
-              <RotateCcw size={13} />
+              <RotateCcw size={13} className="kotoba-icon-reset" />
               Capture Again
             </button>
           </div>
@@ -106,17 +185,17 @@ export default function OcrResultModal({
           <div className="flex items-center gap-2">
             <button
               onClick={onCancel}
-              className="focus-ring text-xs text-ink-soft dark:text-ink-dark/60 hover:text-ink dark:hover:text-ink-dark px-3 py-2 rounded-lg transition-colors"
+              className="kotoba-btn focus-ring text-xs text-ink-soft dark:text-ink-dark/60 hover:text-ink dark:hover:text-ink-dark px-3 py-2 rounded-lg"
             >
               Cancel
             </button>
             <button
               onClick={handleConfirmClick}
-              disabled={!text.trim()}
-              className="focus-ring inline-flex items-center gap-1.5 bg-ai-600 hover:bg-ai-700 disabled:opacity-50 text-white text-xs font-medium rounded-lg px-4 py-2 transition-colors shadow-sm"
+              disabled={!text.trim() || isRereading}
+              className="kotoba-btn focus-ring inline-flex items-center gap-1.5 bg-ai-600 hover:bg-ai-700 disabled:opacity-50 text-white text-xs font-medium rounded-lg px-4 py-2 shadow-sm"
             >
               <span>Confirm & Translate</span>
-              <ArrowRight size={13} />
+              <ArrowRight size={13} className="kotoba-arrow-nudge" />
             </button>
           </div>
         </div>

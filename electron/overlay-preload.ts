@@ -1,23 +1,42 @@
 import { contextBridge, ipcRenderer } from "electron";
 
-// Overlay preload: exposes minimal API for the selection overlay window
+export interface OverlayArmPayload {
+  token: string;
+}
+
+export interface OverlayRegionPayload {
+  token: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+// Overlay preload: exposes minimal reusable API for the live transparent selection overlay
 contextBridge.exposeInMainWorld("overlayAPI", {
-  /** Send cropped region image back to main process */
-  sendRegion: (croppedDataURL: string): void => {
-    ipcRenderer.send("region-selected", croppedDataURL);
+  /** Subscribe to overlay arm events (reusable across activations). Returns an unsubscribe fn. */
+  onArm: (callback: (payload: OverlayArmPayload) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: OverlayArmPayload) => {
+      if (payload && typeof payload.token === "string") {
+        callback(payload);
+      }
+    };
+    ipcRenderer.on("overlay-arm", handler);
+    return () => ipcRenderer.removeListener("overlay-arm", handler);
   },
 
-  /** Cancel overlay */
-  cancel: (): void => {
-    ipcRenderer.send("overlay-cancel");
+  /** Send selected region in CSS/DIP coordinates relative to the overlay window */
+  sendRegion: (payload: OverlayRegionPayload): void => {
+    ipcRenderer.send("region-selected", payload);
   },
 
-  /** Listen for the screenshot to be ready */
-  onScreenshotReady: (callback: (dataURL: string) => void): void => {
-    ipcRenderer.once(
-      "screenshot-ready",
-      (_event: Electron.IpcRendererEvent, dataURL: string) => callback(dataURL)
-    );
+  /** Cancel overlay selection */
+  cancel: (token?: string): void => {
+    ipcRenderer.send("overlay-cancel", token);
+  },
+
+  /** Notify main after the first animation frame paints following arm */
+  painted: (token: string): void => {
+    ipcRenderer.send("overlay-painted", token);
   },
 });
-

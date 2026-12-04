@@ -1,0 +1,749 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import vm from "node:vm";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const ts = require("typescript");
+
+const imageHash = require("../electron/dist/image-hash.js");
+const ocrCacheMod = require("../electron/dist/ocr-cache.js");
+const ocrJobMod = require("../electron/dist/ocr-job.js");
+
+function loadTsModule(relPath, contextExtras = {}) {
+  const fullPath = path.resolve(relPath);
+  const cache = new Map();
+
+  function compileAndRun(absPath) {
+    if (cache.has(absPath)) return cache.get(absPath).exports;
+    const source = fs.readFileSync(absPath, "utf-8");
+    const transpiled = ts.transpileModule(source, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2020,
+      },
+    });
+    const mod = { exports: {} };
+    cache.set(absPath, mod);
+
+    const localRequire = (specifier) => {
+      if (specifier.startsWith(".")) {
+        const base = path.resolve(path.dirname(absPath), specifier);
+        const tsCandidate = base.endsWith(".ts") ? base : `${base}.ts`;
+        if (fs.existsSync(tsCandidate)) {
+          return compileAndRun(tsCandidate);
+        }
+      }
+      return require(specifier);
+    };
+
+    const sandbox = {
+      exports: mod.exports,
+      require: localRequire,
+      module: mod,
+      console,
+      Date,
+      ...contextExtras,
+    };
+    vm.runInNewContext(transpiled.outputText, sandbox);
+    return mod.exports;
+  }
+
+  return compileAndRun(fullPath);
+}
+
+function makeMockWindow(options = {}) {
+  const map = new Map();
+  let failOnceOnSet = Boolean(options.failOnceOnSet);
+  let setCalls = 0;
+
+  return {
+    _store: map,
+    _getSetCalls: () => setCalls,
+    _armFailOnceOnSet: () => {
+      failOnceOnSet = true;
+    },
+    localStorage: {
+      getItem: (k) => (map.has(k) ? map.get(k) : null),
+      setItem: (k, v) => {
+        setCalls += 1;
+        if (failOnceOnSet) {
+          failOnceOnSet = false;
+          const err = new Error("QuotaExceededError");
+          err.name = "QuotaExceededError";
+          throw err;
+        }
+        map.set(k, String(v));
+      },
+      removeItem: (k) => map.delete(k),
+      clear: () => map.clear(),
+    },
+  };
+}
+
+function makeGridPixels(lumaAt, format = "rgba") {
+  const buf = new Uint8Array(9 * 8 * 4);
+  for (let y = 0; y < 8; y++) {
+    for (let x = 0; x < 9; x++) {
+      const idx = (y * 9 + x) * 4;
+      const v = Math.max(0, Math.min(255, Math.round(lumaAt(x, y))));
+      if (format === "bgra") {
+        buf[idx] = v;
+        buf[idx + 1] = v;
+        buf[idx + 2] = v;
+        buf[idx + 3] = 255;
+      } else {
+        buf[idx] = v;
+        buf[idx + 1] = v;
+        buf[idx + 2] = v;
+        buf[idx + 3] = 255;
+      }
+    }
+  }
+  return buf;
+}
+
+// ─── Existing Phase 2 Electron Tests (preserved) ────────────────────────────
+
+test("computeDHashFromPixels: identical BGRA & RGBA patterns match and blank images are flagged", () => {
+  const textPattern = (x, y) => ((x + y * 2) % 3 === 0 ? 20 : 240);
+  const rgba = imageHash.computeDHashFromPixels(makeGridPixels(textPattern, "rgba"), "rgba");
+  const bgra = imageHash.computeDHashFromPixels(makeGridPixels(textPattern, "bgra"), "bgra");
+
+  assert.equal(rgba.dHash, bgra.dHash);
+  assert.equal(rgba.dHash.length, 16);
+  assert.equal(rgba.isLikelyBlank, false);
+  assert.ok(rgba.luminanceVariance > 1000);
+
+  const solid = imageHash.computeDHashFromPixels(makeGridPixels(() => 245, "bgra"), "bgra");
+  assert.equal(solid.isLikelyBlank, true);
+  assert.equal(solid.luminanceVariance, 0);
+});
+
+test("hammingDistanceHex64 & areDimensionsCompatible guard perceptual matches", () => {
+  assert.equal(imageHash.hammingDistanceHex64("0000000000000000", "0000000000000000"), 0);
+  assert.equal(imageHash.hammingDistanceHex64("0000000000000000", "0000000000000007"), 3);
+  assert.equal(imageHash.hammingDistanceHex64("invalid", "0000000000000000"), 64);
+
+  assert.equal(imageHash.areDimensionsCompatible(600, 120, 612, 122), true);
+  assert.equal(imageHash.areDimensionsCompatible(600, 120, 320, 120), false);
+  assert.equal(imageHash.areDimensionsCompatible(120, 600, 600, 120), false);
+});
+
+test("createPersistentOcrCache: exact match, perceptual match (<=3 bits), mismatch rejection, persistence, and TTL", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kotoba-ocrcache-test-"));
+  const cacheFile = path.join(tmpDir, "ocr-cache.json");
+  let clock = 1_700_000_000_000;
+
+  try {
+    const cache1 = ocrCacheMod.createPersistentOcrCache({
+      filePath: cacheFile,
+      maxEntries: 3,
+      ttlMs: 60_000,
+      now: () => clock,
+    });
+
+    cache1.store({
+      sha256: "sha_exact_1",
+      dHash: "f0f0f0f0f0f0f0f0",
+      width: 600,
+      height: 120,
+      text: "こんにちは世界",
+      engine: "gemini",
+    });
+
+    const exactHit = cache1.lookup({
+      sha256: "sha_exact_1",
+      dHash: "0000000000000000",
+      width: 600,
+      height: 120,
+    });
+    assert.ok(exactHit);
+    assert.equal(exactHit.matchType, "exact");
+    assert.equal(exactHit.hammingDistance, 0);
+    assert.equal(exactHit.entry.text, "こんにちは世界");
+
+    const perceptualHit = cache1.lookup({
+      sha256: "sha_different_bytes",
+      dHash: "f0f0f0f0f0f0f0f3",
+      width: 608,
+      height: 122,
+    });
+    assert.ok(perceptualHit);
+    assert.equal(perceptualHit.matchType, "perceptual");
+    assert.equal(perceptualHit.hammingDistance, 2);
+    assert.equal(perceptualHit.entry.text, "こんにちは世界");
+
+    const tooFar = cache1.lookup({
+      sha256: "sha_other",
+      dHash: "f0f0f0f0f0f0f00f",
+      width: 600,
+      height: 120,
+    });
+    assert.equal(tooFar, null);
+
+    const wrongAspect = cache1.lookup({
+      sha256: "sha_other_ratio",
+      dHash: "f0f0f0f0f0f0f0f0",
+      width: 300,
+      height: 120,
+    });
+    assert.equal(wrongAspect, null);
+
+    const cache2 = ocrCacheMod.createPersistentOcrCache({
+      filePath: cacheFile,
+      maxEntries: 3,
+      ttlMs: 60_000,
+      now: () => clock,
+    });
+    assert.equal(cache2.size(), 1);
+    const reloadedHit = cache2.lookup({
+      sha256: "sha_exact_1",
+      dHash: "f0f0f0f0f0f0f0f0",
+      width: 600,
+      height: 120,
+    });
+    assert.equal(reloadedHit?.entry.text, "こんにちは世界");
+
+    clock += 61_000;
+    const expired = cache2.lookup({
+      sha256: "sha_exact_1",
+      dHash: "f0f0f0f0f0f0f0f0",
+      width: 600,
+      height: 120,
+    });
+    assert.equal(expired, null);
+    assert.equal(cache2.size(), 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("OcrJobManager.rereadWithGemini always passes bypassCache: true", async () => {
+  const seenOptions = [];
+  const snapshots = [];
+  const mgr = ocrJobMod.createOcrJobManager({
+    dispatch: async (_crop, _signal, options) => {
+      seenOptions.push(options || {});
+      return {
+        text: options?.bypassCache ? "きょう" : "きよう",
+        httpStatus: 200,
+        engine: options?.bypassCache ? "gemini" : "windows",
+        fromCache: !options?.bypassCache,
+        cacheMatchType: !options?.bypassCache ? "perceptual" : undefined,
+      };
+    },
+    onUpdate: (snap) => snapshots.push(snap),
+  });
+
+  mgr.startJob(
+    {
+      buffer: Buffer.from("fake"),
+      mimeType: "image/png",
+      filename: "crop.png",
+      width: 300,
+      height: 80,
+      capturedAt: Date.now(),
+      sha256: "abc",
+      dHash: "1234567890abcdef",
+    },
+    "windows"
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(seenOptions[0].bypassCache, undefined);
+  assert.equal(snapshots.at(-1)?.fromCache, true);
+
+  mgr.rereadWithGemini();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(seenOptions[1].forceEngine, "gemini");
+  assert.equal(seenOptions[1].bypassCache, true);
+  assert.equal(snapshots.at(-1)?.result, "きょう");
+  assert.equal(snapshots.at(-1)?.fromCache, undefined);
+});
+
+// ─── Step 1: Pure Helper Tests (no localStorage / no window) ────────────────
+
+const pureCache = loadTsModule("lib/translation-cache.ts");
+
+test("normalizeLookupText characterization: NFKC + whitespace collapse, Latin case preserved, kana pairs distinct", () => {
+  // NFKC full-width -> half-width + whitespace collapse + trim
+  assert.equal(pureCache.normalizeLookupText("  ＡＢＣ　　１２３ \r\n\t テスト  "), "ABC 123\nテスト");
+
+  // Latin case MUST be preserved so US/us, May/may, Will/will never collide
+  assert.notEqual(pureCache.normalizeLookupText("US"), pureCache.normalizeLookupText("us"));
+  assert.notEqual(pureCache.normalizeLookupText("May"), pureCache.normalizeLookupText("may"));
+  assert.notEqual(pureCache.normalizeLookupText("Will"), pureCache.normalizeLookupText("will"));
+
+  // Japanese small vs full-size kana MUST remain distinct
+  assert.notEqual(pureCache.normalizeLookupText("きよう"), pureCache.normalizeLookupText("きょう"));
+  assert.notEqual(pureCache.normalizeLookupText("つ"), pureCache.normalizeLookupText("っ"));
+  assert.notEqual(pureCache.normalizeLookupText("ひよう"), pureCache.normalizeLookupText("ひょう"));
+});
+
+test("buildTranslationCacheKey: separates modes/languages/context and merges whitespace/width variants", () => {
+  const k1 = pureCache.buildTranslationCacheKey({
+    text: "  ＡＢＣ　テスト  ",
+    sourceLanguage: "Japanese",
+    targetLanguage: "Thai",
+    task: "translation",
+    context: [],
+  });
+  const k2 = pureCache.buildTranslationCacheKey({
+    text: "ABC テスト",
+    sourceLanguage: "Japanese",
+    targetLanguage: "Thai",
+    task: "translation",
+    context: [],
+  });
+  assert.equal(k1, k2);
+
+  // Different sourceLanguage -> different key
+  const kEnglish = pureCache.buildTranslationCacheKey({
+    text: "ABC テスト",
+    sourceLanguage: "English",
+    targetLanguage: "Thai",
+    task: "translation",
+  });
+  assert.notEqual(k1, kEnglish);
+
+  // Different task -> different key
+  const kVocab = pureCache.buildTranslationCacheKey({
+    text: "ABC テスト",
+    sourceLanguage: "Japanese",
+    targetLanguage: "Thai",
+    task: "vocabulary",
+  });
+  assert.notEqual(k1, kVocab);
+
+  // Different context -> different key
+  const kWithContext = pureCache.buildTranslationCacheKey({
+    text: "ABC テスト",
+    sourceLanguage: "Japanese",
+    targetLanguage: "Thai",
+    task: "translation",
+    context: ["前の文"],
+  });
+  assert.notEqual(k1, kWithContext);
+
+  // Different model or promptVersion -> different key
+  const kOtherModel = pureCache.buildTranslationCacheKey({
+    text: "ABC テスト",
+    sourceLanguage: "Japanese",
+    model: "gemini-2.5-flash",
+  });
+  assert.notEqual(k1, kOtherModel);
+
+  const kOtherPrompt = pureCache.buildTranslationCacheKey({
+    text: "ABC テスト",
+    sourceLanguage: "Japanese",
+    promptVersion: "v2",
+  });
+  assert.notEqual(k1, kOtherPrompt);
+
+  // Non-colliding JSON tuple prevents separator injection
+  const kSepA = pureCache.buildTranslationCacheKey({
+    text: 'a","Japanese',
+    sourceLanguage: "English",
+  });
+  const kSepB = pureCache.buildTranslationCacheKey({
+    text: 'a","English',
+    sourceLanguage: "Japanese",
+  });
+  assert.notEqual(kSepA, kSepB);
+});
+
+test("lruInsert & lruTouch: 500-entry cap evicts oldest, touch keeps entry alive, overwrite keeps count", () => {
+  const makeEntry = (i, ts = i) => ({
+    key: `k-${i}`,
+    text: `text-${i}`,
+    translation: {
+      originalText: `text-${i}`,
+      reading: null,
+      translatedText: `th-${i}`,
+      sourceLanguage: "Japanese",
+      targetLanguage: "Thai",
+    },
+    sourceLanguage: "Japanese",
+    targetLanguage: "Thai",
+    task: "translation",
+    context: [],
+    model: "",
+    promptVersion: pureCache.TRANSLATION_CACHE_PROMPT_VERSION,
+    createdAt: ts,
+    lastUsedAt: ts,
+  });
+
+  let entries = [];
+  for (let i = 0; i < 500; i++) {
+    entries = pureCache.lruInsert(entries, makeEntry(i), 500);
+  }
+  assert.equal(entries.length, 500);
+  assert.equal(entries[0].key, "k-0");
+  assert.equal(entries[499].key, "k-499");
+
+  // Touch oldest (k-0) so it moves to MRU end and stays alive on next insert
+  const touched = pureCache.lruTouch(entries, "k-0", 9999);
+  assert.equal(touched.hit?.key, "k-0");
+  assert.equal(touched.hit?.lastUsedAt, 9999);
+  assert.equal(touched.entries.at(-1)?.key, "k-0");
+  assert.equal(touched.entries[0].key, "k-1");
+
+  // Inserting #500 evicts k-1 (now oldest), NOT k-0
+  entries = pureCache.lruInsert(touched.entries, makeEntry(500, 10000), 500);
+  assert.equal(entries.length, 500);
+  assert.equal(entries.some((e) => e.key === "k-1"), false);
+  assert.equal(entries.some((e) => e.key === "k-0"), true);
+  assert.equal(entries.at(-1)?.key, "k-500");
+
+  // Overwriting existing key updates value and moves to MRU without increasing length
+  const updated500 = makeEntry(500, 20000);
+  updated500.translation.translatedText = "th-500-updated";
+  entries = pureCache.lruInsert(entries, updated500, 500);
+  assert.equal(entries.length, 500);
+  assert.equal(entries.at(-1)?.translation.translatedText, "th-500-updated");
+});
+
+// ─── Step 1: localStorage-Bound Translation Cache Tests ─────────────────────
+
+test("Translation cache localStorage robustness: corrupt JSON, old-shape drop, >2000 char guard, overwrite, quota shrink", () => {
+  const mockWin = makeMockWindow();
+  const storage = loadTsModule("lib/storage.ts", { window: mockWin });
+
+  // 1. Corrupt JSON -> no throw, empty cache
+  mockWin.localStorage.setItem("kotoba.translationCache.v1", "{bad-json!!");
+  assert.equal(
+    storage.getCachedTranslation({ text: "こんにちは", sourceLanguage: "Japanese" }),
+    null
+  );
+  assert.equal(storage.getCachedTranslations().length, 0);
+
+  // 2. Old-shape / invalid entries silently dropped without throwing
+  mockWin.localStorage.setItem(
+    "kotoba.translationCache.v1",
+    JSON.stringify([
+      {
+        // Legacy shape from pre-Step 1
+        normalizedText: "こんにちは",
+        originalText: "こんにちは",
+        translatedText: "สวัสดี",
+        sourceLanguage: "Japanese",
+        targetLanguage: "Thai",
+        updatedAt: Date.now(),
+      },
+      { garbage: true },
+      null,
+    ])
+  );
+  assert.equal(storage.getCachedTranslations().length, 0);
+  assert.equal(
+    storage.getCachedTranslation({ text: "こんにちは", sourceLanguage: "Japanese" }),
+    null
+  );
+
+  // 3. Text over 2000 chars is NOT cached (silent no-op)
+  const overLimitText = "あ".repeat(2001);
+  const skipped = storage.setCachedTranslation(
+    { text: overLimitText, sourceLanguage: "Japanese" },
+    {
+      originalText: overLimitText,
+      reading: null,
+      translatedText: "ยาวเกิน",
+      sourceLanguage: "Japanese",
+      targetLanguage: "Thai",
+    }
+  );
+  assert.equal(skipped, null);
+  assert.equal(storage.getCachedTranslations().length, 0);
+
+  // 4. Normal set + overwrite + structured vocabulary payload preservation
+  const params = { text: "食べる", sourceLanguage: "Japanese", task: "vocabulary" };
+  storage.setCachedTranslation(params, {
+    originalText: "食べる",
+    reading: "たべる",
+    translatedText: "กิน",
+    sourceLanguage: "Japanese",
+    targetLanguage: "Thai",
+    vocabularyDetails: {
+      sourceLanguage: "Japanese",
+      word: "食べる",
+      reading: "たべる",
+      meaning: ["กิน"],
+      explanation: "คำกริยากลุ่ม 2",
+      examples: [],
+      relatedWords: [],
+    },
+  });
+  storage.setCachedTranslation(params, {
+    originalText: "食べる",
+    reading: "たべる",
+    translatedText: "กิน (อัปเดต)",
+    sourceLanguage: "Japanese",
+    targetLanguage: "Thai",
+    vocabularyDetails: {
+      sourceLanguage: "Japanese",
+      word: "食べる",
+      reading: "たべる",
+      meaning: ["กิน", "รับประทาน"],
+      explanation: "คำกริยากลุ่ม 2 ฉบับปรับปรุง",
+      examples: [],
+      relatedWords: [],
+    },
+  });
+  assert.equal(storage.getCachedTranslations().length, 1);
+  const vocabHit = storage.getCachedTranslation(params);
+  assert.equal(vocabHit?.translation.translatedText, "กิน (อัปเดต)");
+  assert.equal(vocabHit?.translation.vocabularyDetails?.explanation, "คำกริยากลุ่ม 2 ฉบับปรับปรุง");
+
+  // 5. Backward-compatible saveCachedTranslation + findLocalTranslation (including "auto")
+  storage.saveCachedTranslation({
+    originalText: "こんにちは　世界",
+    reading: "こんにちは せかい",
+    translatedText: "สวัสดีโลก",
+    sourceLanguage: "Japanese",
+    targetLanguage: "Thai",
+  });
+  assert.equal(storage.findLocalTranslation("  こんにちは 世界  ", "Japanese")?.translatedText, "สวัสดีโลก");
+  assert.equal(storage.findLocalTranslation("こんにちは 世界", "auto")?.translatedText, "สวัสดีโลก");
+
+  // 6. QuotaExceededError on setItem -> shrinks cache and retries once without throwing
+  storage.setCachedTranslation(
+    { text: "หนึ่ง", sourceLanguage: "Japanese" },
+    {
+      originalText: "หนึ่ง",
+      reading: null,
+      translatedText: "1",
+      sourceLanguage: "Japanese",
+      targetLanguage: "Thai",
+    }
+  );
+  mockWin._armFailOnceOnSet();
+  assert.doesNotThrow(() => {
+    storage.setCachedTranslation(
+      { text: "สอง", sourceLanguage: "Japanese" },
+      {
+        originalText: "สอง",
+        reading: null,
+        translatedText: "2",
+        sourceLanguage: "Japanese",
+        targetLanguage: "Thai",
+      }
+    );
+  });
+  // After shrink-and-retry, the newest entry survived and total count shrank
+  assert.ok(storage.getCachedTranslations().length >= 1);
+  assert.equal(
+    storage.getCachedTranslation({ text: "สอง", sourceLanguage: "Japanese" })?.translation
+      .translatedText,
+    "2"
+  );
+
+  // 7. clearTranslationCache empties store cleanly
+  storage.clearTranslationCache();
+  assert.equal(storage.getCachedTranslations().length, 0);
+});
+
+// ─── Step 1: Saved Text & Flashcard Deduplication Tests ─────────────────────
+
+test("saveSavedText: fill-empty-only merge, preserves existing translation/deep analysis/originalText, sets updatedAt", () => {
+  const mockWin = makeMockWindow();
+  const storage = loadTsModule("lib/storage.ts", { window: mockWin });
+
+  // 1. Create initial Saved Text with empty reading & no deep analysis
+  const created = storage.saveSavedText({
+    id: "t1",
+    originalText: "ありがとう",
+    reading: null,
+    translatedSummary: "ขอบคุณ (ฉบับผู้ใช้แก้)",
+    result: {
+      sourceLanguage: "Japanese",
+      word: "ありがとう",
+      reading: null,
+      meaning: ["ขอบคุณ (ฉบับผู้ใช้แก้)"],
+      explanation: "",
+      examples: [],
+      relatedWords: [],
+    },
+    sourceLanguage: "Japanese",
+    createdAt: "2026-12-04T01:00:00.000Z",
+  });
+  assert.equal(created.status, "created");
+  assert.equal(storage.getSavedTexts().length, 1);
+
+  // 2. Duplicate save with different whitespace, different translation, and newly generated deep analysis
+  const updated = storage.saveSavedText({
+    id: "t2",
+    originalText: "  ありがとう ",
+    reading: "ありがとう",
+    translatedSummary: "ขอบคุณมาก (พยายามเขียนทับ)",
+    result: {
+      sourceLanguage: "Japanese",
+      word: "ありがとう",
+      reading: "ありがとう",
+      meaning: ["ขอบคุณมาก"],
+      explanation: "คำขอบคุณทั่วไปในภาษาญี่ปุ่น",
+      examples: [],
+      relatedWords: [],
+    },
+    sourceLanguage: "Japanese",
+    createdAt: "2026-12-04T02:00:00.000Z",
+  });
+  assert.equal(updated.status, "updated");
+  assert.equal(storage.getSavedTexts().length, 1);
+  const stored = storage.getSavedTexts()[0];
+  assert.equal(stored.id, "t1");
+  // Preserves existing originalText and user-edited translatedSummary!
+  assert.equal(stored.originalText, "ありがとう");
+  assert.equal(stored.translatedSummary, "ขอบคุณ (ฉบับผู้ใช้แก้)");
+  // Fills previously empty reading and empty deep analysis!
+  assert.equal(stored.reading, "ありがとう");
+  assert.equal(stored.result.explanation, "คำขอบคุณทั่วไปในภาษาญี่ปุ่น");
+  assert.ok(typeof stored.updatedAt === "string" && stored.updatedAt.length > 0);
+
+  // 3. Another duplicate save MUST NOT overwrite existing complete deep analysis
+  const third = storage.saveSavedText({
+    id: "t3",
+    originalText: "ありがとう",
+    reading: "アリガトウ",
+    translatedSummary: "อื่นๆ",
+    result: {
+      sourceLanguage: "Japanese",
+      word: "ありがとう",
+      reading: "アリガトウ",
+      meaning: ["อื่นๆ"],
+      explanation: "คำอธิบายใหม่ที่ห้ามทับ",
+      examples: [],
+      relatedWords: [],
+    },
+    sourceLanguage: "Japanese",
+    createdAt: "2026-12-04T03:00:00.000Z",
+  });
+  assert.equal(third.status, "updated");
+  assert.equal(storage.getSavedTexts()[0].reading, "ありがとう");
+  assert.equal(storage.getSavedTexts()[0].result.explanation, "คำขอบคุณทั่วไปในภาษาญี่ปุ่น");
+});
+
+test("addFlashcard: dedupe without mutation, allowDuplicate override, homograph readings, empty-reading rule", () => {
+  const mockWin = makeMockWindow();
+  const storage = loadTsModule("lib/storage.ts", { window: mockWin });
+
+  // 1. Add 今日 (きょう)
+  const kyo = storage.addFlashcard({
+    id: "c-kyo",
+    vocabularyId: "v1",
+    word: "今日",
+    reading: "きょう",
+    meaning: ["วันนี้"],
+    explanation: "ภาษาพูดทั่วไป",
+    examples: [],
+    language: "Japanese",
+    createdAt: "2026-12-04T01:00:00.000Z",
+    reviewStatus: "known",
+  });
+  assert.equal(kyo.duplicate, false);
+  assert.equal(storage.getFlashcards().length, 1);
+
+  // 2. Duplicate 今日 (きょう) -> { duplicate: true, entry: existing }, ZERO mutation!
+  const dupKyo = storage.addFlashcard({
+    id: "c-kyo-dup",
+    vocabularyId: "v2",
+    word: "  今日 ",
+    reading: "きょう",
+    meaning: ["ห้ามทับ"],
+    explanation: "ห้ามทับ",
+    examples: [],
+    language: "Japanese",
+    createdAt: "2026-12-04T02:00:00.000Z",
+    reviewStatus: "new",
+  });
+  assert.equal(dupKyo.duplicate, true);
+  assert.equal(dupKyo.entry.id, "c-kyo");
+  assert.equal(storage.getFlashcards().length, 1);
+  assert.equal(storage.getFlashcards()[0].meaning[0], "วันนี้");
+  assert.equal(storage.getFlashcards()[0].explanation, "ภาษาพูดทั่วไป");
+  assert.equal(storage.getFlashcards()[0].reviewStatus, "known");
+
+  // 3. Homograph with BOTH readings present and different: 今日 (こんにち) -> NOT duplicate!
+  const konnichi = storage.addFlashcard({
+    id: "c-konnichi",
+    vocabularyId: "v3",
+    word: "今日",
+    reading: "こんにち",
+    meaning: ["ทุกวันนี้, ปัจจุบัน"],
+    explanation: "ภาษาทางการ",
+    examples: [],
+    language: "Japanese",
+    createdAt: "2026-12-04T03:00:00.000Z",
+    reviewStatus: "new",
+  });
+  assert.equal(konnichi.duplicate, false);
+  assert.equal(storage.getFlashcards().length, 2);
+
+  // 4. Empty/null reading on incoming card -> treated as duplicate!
+  const emptyReadingIncoming = storage.addFlashcard({
+    id: "c-empty-in",
+    vocabularyId: null,
+    word: "今日",
+    reading: null,
+    meaning: ["วันนี้"],
+    explanation: "",
+    examples: [],
+    language: "Japanese",
+    createdAt: "2026-12-04T04:00:00.000Z",
+    reviewStatus: "new",
+  });
+  assert.equal(emptyReadingIncoming.duplicate, true);
+  assert.equal(storage.getFlashcards().length, 2);
+
+  // 5. Empty reading on existing card + non-empty reading on incoming -> treated as duplicate!
+  const noReadingExisting = storage.addFlashcard({
+    id: "c-taberu-noread",
+    vocabularyId: null,
+    word: "食べる",
+    reading: null,
+    meaning: ["กิน"],
+    explanation: "",
+    examples: [],
+    language: "Japanese",
+    createdAt: "2026-12-04T04:10:00.000Z",
+    reviewStatus: "new",
+  });
+  assert.equal(noReadingExisting.duplicate, false);
+
+  const taberuWithReading = storage.addFlashcard({
+    id: "c-taberu-read",
+    vocabularyId: null,
+    word: "食べる",
+    reading: "たべる",
+    meaning: ["กิน"],
+    explanation: "",
+    examples: [],
+    language: "Japanese",
+    createdAt: "2026-12-04T04:20:00.000Z",
+    reviewStatus: "new",
+  });
+  assert.equal(taberuWithReading.duplicate, true);
+  assert.equal(taberuWithReading.entry.id, "c-taberu-noread");
+
+  // 6. allowDuplicate: true -> creates card even when duplicate!
+  const forced = storage.addFlashcard(
+    {
+      id: "c-kyo-forced",
+      vocabularyId: null,
+      word: "今日",
+      reading: "きょう",
+      meaning: ["วันนี้ (การ์ดเพิ่มเอง)"],
+      explanation: "",
+      examples: [],
+      language: "Japanese",
+      createdAt: "2026-12-04T05:00:00.000Z",
+      reviewStatus: "new",
+    },
+    { allowDuplicate: true }
+  );
+  assert.equal(forced.duplicate, false);
+  assert.equal(forced.entry.id, "c-kyo-forced");
+  assert.equal(storage.getFlashcards().length, 4);
+});

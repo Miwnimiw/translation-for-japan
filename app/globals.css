@@ -20,6 +20,36 @@
   --kotoba-popover-surface: #FAFAF9;
   --kotoba-transparency: 0;
   --kotoba-overlay-opacity: 0;
+
+  /* Centralized Motion & Animation Engine Tokens (Windows 11 Fluent defaults) */
+  --motion-duration-base: 200ms;
+  --motion-duration-enter: 200ms;
+  --motion-duration-exit: 150ms;
+  --motion-duration-micro: 140ms;
+  --motion-duration-flip: 420ms;
+  --motion-duration-wallpaper: 600ms;
+  --motion-duration-progress: 260ms;
+  --motion-ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --motion-ease-enter: cubic-bezier(0, 0, 0, 1);
+  --motion-ease-exit: cubic-bezier(0.3, 0, 1, 1);
+  --motion-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-page-offset: 12px;
+  --motion-modal-offset: 14px;
+  --motion-modal-scale: 0.955;
+  --motion-card-lift: -3px;
+  --motion-press-scale: 0.97;
+  --motion-card-slide: 28px;
+  --motion-icon-nudge: 4px;
+
+  /* Kotoba Brand Letter Rotate In Tokens */
+  --brand-rotate-duration: 500ms;
+  --brand-rotate-stagger: 80ms;
+  --brand-rotate-base-delay: 80ms;
+  --brand-name-duration: 450ms;
+  --brand-name-delay: 300ms;
+  --brand-sub-duration: 400ms;
+  --brand-sub-delay: 460ms;
+  --brand-rotate-ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .dark {
@@ -33,6 +63,8 @@
 body {
   background-color: var(--kotoba-background);
   color: #1C1D21;
+  transition: background-color var(--motion-duration-base) var(--motion-ease-standard),
+    color var(--motion-duration-base) var(--motion-ease-standard);
 }
 
 .dark body {
@@ -141,17 +173,1158 @@ html:not(.dark)[data-wallpaper="image"][data-wallpaper-dark-surface="false"] mai
   text-shadow: 0 1px 4px rgba(255, 255, 255, 0.78);
 }
 
-@keyframes flip-in {
-  from { transform: rotateY(90deg); opacity: 0.3; }
-  to { transform: rotateY(0deg); opacity: 1; }
-}
-.animate-flip {
-  animation: flip-in 180ms ease-out;
+/* ─── Phase F: Fluent Motion & Animation Engine ────────────────────────────── */
+
+@keyframes kotoba-page-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, var(--motion-page-offset), 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
 }
 
+.kotoba-page-enter {
+  animation: kotoba-page-enter var(--motion-duration-enter) var(--motion-ease-enter) both;
+}
+
+@keyframes kotoba-modal-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes kotoba-modal-panel-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, var(--motion-modal-offset), 0) scale(var(--motion-modal-scale));
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.kotoba-modal-backdrop {
+  animation: kotoba-modal-backdrop-in var(--motion-duration-enter) var(--motion-ease-enter) both;
+}
+
+.kotoba-modal-panel {
+  animation: kotoba-modal-panel-in var(--motion-duration-enter) var(--motion-ease-spring) both;
+}
+
+@keyframes kotoba-reveal {
+  from {
+    opacity: 0;
+    transform: translate3d(0, calc(var(--motion-page-offset) * 0.75), 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.kotoba-reveal {
+  animation: kotoba-reveal var(--motion-duration-enter) var(--motion-ease-enter) both;
+}
+
+@keyframes kotoba-feedback-pop {
+  0% {
+    opacity: 0.65;
+    transform: scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.kotoba-feedback-pop {
+  animation: kotoba-feedback-pop var(--motion-duration-micro) var(--motion-ease-spring) both;
+}
+
+@keyframes kotoba-indeterminate {
+  0% {
+    transform: translateX(-100%) scaleX(0.45);
+  }
+  50% {
+    transform: translateX(35%) scaleX(0.65);
+  }
+  100% {
+    transform: translateX(220%) scaleX(0.45);
+  }
+}
+
+.kotoba-progress-indeterminate {
+  animation: kotoba-indeterminate 1.25s var(--motion-ease-standard) infinite;
+}
+
+/* Fluent micro-interactions: buttons, cards, navigation, switches, sliders */
+.kotoba-btn {
+  transition: background-color var(--motion-duration-micro) var(--motion-ease-standard),
+    border-color var(--motion-duration-micro) var(--motion-ease-standard),
+    color var(--motion-duration-micro) var(--motion-ease-standard),
+    box-shadow var(--motion-duration-micro) var(--motion-ease-standard),
+    transform var(--motion-duration-micro) var(--motion-ease-standard),
+    filter var(--motion-duration-micro) var(--motion-ease-standard);
+}
+
+.kotoba-btn:hover:not(:disabled) {
+  filter: brightness(1.03);
+}
+
+.kotoba-btn:active:not(:disabled) {
+  transform: scale(var(--motion-press-scale));
+}
+
+.kotoba-card {
+  transition: transform var(--motion-duration-micro) var(--motion-ease-standard),
+    border-color var(--motion-duration-micro) var(--motion-ease-standard),
+    box-shadow var(--motion-duration-micro) var(--motion-ease-standard),
+    background-color var(--motion-duration-base) var(--motion-ease-standard);
+}
+
+.kotoba-card:hover {
+  transform: translate3d(0, var(--motion-card-lift), 0);
+  box-shadow: 0 6px 18px -10px rgba(15, 23, 42, 0.22);
+}
+
+.dark .kotoba-card:hover {
+  box-shadow: 0 8px 22px -10px rgba(0, 0, 0, 0.55);
+}
+
+.kotoba-nav-item {
+  position: relative;
+  transition: background-color var(--motion-duration-micro) var(--motion-ease-standard),
+    color var(--motion-duration-micro) var(--motion-ease-standard);
+}
+
+.kotoba-nav-indicator {
+  transition: transform var(--motion-duration-base) var(--motion-ease-spring),
+    opacity var(--motion-duration-micro) var(--motion-ease-standard);
+}
+
+.kotoba-nav-icon {
+  transition: transform 180ms var(--motion-ease-spring),
+    color var(--motion-duration-micro) var(--motion-ease-standard);
+}
+
+/* ─── Kotoba Brand Identity: Letter Rotate In ─────────────────────────────── */
+
+@keyframes rotateInLetter {
+  from {
+    opacity: 0;
+    transform: rotateY(90deg);
+  }
+  to {
+    opacity: 1;
+    transform: rotateY(0deg);
+  }
+}
+
+@keyframes kotoba-brand-text-in {
+  from {
+    opacity: 0;
+    transform: translate3d(-8px, 0, 0) rotateY(32deg);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotateY(0deg);
+  }
+}
+
+@keyframes kotoba-brand-sub-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.text-rotate-in {
+  display: inline-flex;
+  perspective: 500px;
+}
+
+.kotoba-brand-char {
+  display: inline-block;
+  transform-origin: center center;
+  backface-visibility: hidden;
+  transition: transform 240ms var(--motion-ease-spring) calc(var(--brand-char-index, 0) * 45ms),
+    filter 220ms var(--motion-ease-standard),
+    color 220ms var(--motion-ease-standard);
+}
+
+.kotoba-brand-name,
+.kotoba-brand-subtitle {
+  transition: transform 240ms var(--motion-ease-spring),
+    color 220ms var(--motion-ease-standard),
+    opacity 220ms var(--motion-ease-standard);
+}
+
+.kotoba-brand.kotoba-brand-intro .kotoba-brand-char {
+  animation-name: rotateInLetter;
+  animation-duration: var(--brand-rotate-duration, 500ms);
+  animation-timing-function: var(--brand-rotate-ease, cubic-bezier(0.22, 1, 0.36, 1));
+  animation-delay: calc(
+    var(--brand-rotate-base-delay, 80ms) + var(--brand-char-index, 0) * var(--brand-rotate-stagger, 80ms)
+  );
+  animation-fill-mode: both;
+}
+
+.kotoba-brand.kotoba-brand-intro .kotoba-brand-name {
+  animation: kotoba-brand-text-in var(--brand-name-duration, 450ms) var(--brand-rotate-ease, ease-out)
+    var(--brand-name-delay, 300ms) both;
+}
+
+.kotoba-brand.kotoba-brand-intro .kotoba-brand-subtitle {
+  animation: kotoba-brand-sub-in var(--brand-sub-duration, 400ms) var(--brand-rotate-ease, ease-out)
+    var(--brand-sub-delay, 460ms) both;
+}
+
+/* Subtle secondary hover on Kotoba brand (does not replay entrance) */
+.kotoba-brand:hover .kotoba-brand-char {
+  transform: translate3d(0, -2.5px, 0) rotateY(-12deg) scale(1.06);
+  filter: drop-shadow(0 3px 8px rgb(var(--kotoba-ai-500) / 0.32));
+}
+
+.kotoba-brand:hover .kotoba-brand-name {
+  transform: translate3d(3px, 0, 0);
+  color: rgb(var(--kotoba-ai-700));
+}
+
+.dark .kotoba-brand:hover .kotoba-brand-name {
+  color: rgb(var(--kotoba-ai-300));
+}
+
+.kotoba-brand:hover .kotoba-brand-subtitle {
+  transform: translate3d(2px, 0, 0);
+  opacity: 0.95;
+}
+
+/* ─── GIF-Referenced Semantic Icon Animations ─────────────────────────────── */
+
+/* Ensure multi-path SVG hover choreography never clips against 24x24 edges */
+.kotoba-icon-home,
+.kotoba-icon-translate,
+.kotoba-icon-scan,
+.kotoba-icon-bookmark,
+.kotoba-icon-layers,
+.kotoba-icon-settings,
+.kotoba-icon-copy,
+.kotoba-icon-trash,
+.kotoba-icon-sparkle {
+  overflow: visible;
+}
+
+/* 1. home icon.gif: welcoming roof settle + 3D inward door swing & close */
+@keyframes kotoba-gif-home-house {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  26% {
+    transform: translate3d(0, -1.6px, 0) scale(1.05);
+  }
+  62% {
+    transform: translate3d(0, -1px, 0) scale(1.03);
+  }
+}
+
+@keyframes kotoba-gif-home-door {
+  0%,
+  14% {
+    transform: perspective(64px) rotateY(0deg) scaleX(1);
+  }
+  38%,
+  64% {
+    transform: perspective(64px) rotateY(-58deg) scaleX(0.68);
+  }
+  92%,
+  100% {
+    transform: perspective(64px) rotateY(0deg) scaleX(1);
+  }
+}
+
+/* 2. translate icon.gif: reciprocal horizontal/diagonal glyph slide-swap (no whole-icon tilt) */
+@keyframes kotoba-gif-translate-cjk {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+  }
+  28% {
+    transform: translate3d(3.2px, 2.2px, 0);
+    opacity: 0.28;
+  }
+  48%,
+  64% {
+    transform: translate3d(1.6px, 1.1px, 0);
+    opacity: 1;
+  }
+  82% {
+    transform: translate3d(-0.6px, -0.4px, 0);
+    opacity: 0.85;
+  }
+}
+
+@keyframes kotoba-gif-translate-latin {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+  }
+  28% {
+    transform: translate3d(-3.2px, -2.2px, 0);
+    opacity: 0.28;
+  }
+  48%,
+  64% {
+    transform: translate3d(-1.6px, -1.1px, 0);
+    opacity: 1;
+  }
+  82% {
+    transform: translate3d(0.6px, 0.4px, 0);
+    opacity: 0.85;
+  }
+}
+
+/* 3. text extractor icon.gif: radial 4-corner crop expansion + sequential text sweep */
+@keyframes kotoba-gif-scan-tl {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  34%,
+  60% {
+    transform: translate3d(-1.8px, -1.8px, 0);
+  }
+}
+@keyframes kotoba-gif-scan-tr {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  34%,
+  60% {
+    transform: translate3d(1.8px, -1.8px, 0);
+  }
+}
+@keyframes kotoba-gif-scan-br {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  34%,
+  60% {
+    transform: translate3d(1.8px, 1.8px, 0);
+  }
+}
+@keyframes kotoba-gif-scan-bl {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  34%,
+  60% {
+    transform: translate3d(-1.8px, 1.8px, 0);
+  }
+}
+@keyframes kotoba-gif-scan-line {
+  0%,
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scaleX(1);
+  }
+  32% {
+    opacity: 0.45;
+    transform: translate3d(-1.4px, 0, 0) scaleX(0.86);
+  }
+  62% {
+    opacity: 1;
+    transform: translate3d(1px, 0, 0) scaleX(1.08);
+  }
+}
+
+/* 4. save text icon.gif: save-tuck dip + confirmation lift bounce + ribbon/plus confirmation */
+@keyframes kotoba-gif-save-press {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  24% {
+    transform: translate3d(0, 1.8px, 0) scale(0.93);
+  }
+  58% {
+    transform: translate3d(0, -1.6px, 0) scale(1.08);
+  }
+  82% {
+    transform: translate3d(0, 0.3px, 0) scale(0.99);
+  }
+}
+
+@keyframes kotoba-gif-bookmark-ribbon {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  36% {
+    transform: translate3d(0, 2.8px, 0);
+  }
+  68% {
+    transform: translate3d(0, -0.8px, 0);
+  }
+}
+
+@keyframes kotoba-gif-bookmark-plus {
+  0%,
+  25%,
+  100% {
+    transform: scale(1);
+  }
+  56% {
+    transform: scale(1.3);
+  }
+}
+
+/* 5. flashcrad icon.gif: 3-phase vertical accordion wave (compress up -> cascade down -> expand) */
+@keyframes kotoba-gif-layers-top {
+  0%,
+  26%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  58%,
+  72% {
+    transform: translate3d(0, 2.6px, 0);
+  }
+}
+
+@keyframes kotoba-gif-layers-mid {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  24%,
+  34% {
+    transform: translate3d(0, -1.6px, 0);
+  }
+  60%,
+  74% {
+    transform: translate3d(0, 1.8px, 0);
+  }
+}
+
+@keyframes kotoba-gif-layers-bot {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  26%,
+  36% {
+    transform: translate3d(0, -3.2px, 0);
+  }
+  62%,
+  76% {
+    transform: translate3d(0, 0.8px, 0);
+  }
+}
+
+/* 6. settings icon.gif: smooth ease-in-out clockwise 180deg mechanical spin (60deg symmetric) */
+@keyframes kotoba-gif-gear-spin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(180deg);
+  }
+}
+
+@keyframes kotoba-gif-gear-spin-open {
+  0% {
+    transform: rotate(60deg);
+  }
+  100% {
+    transform: rotate(240deg);
+  }
+}
+
+@keyframes kotoba-gif-gear-ring {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(1.22);
+  }
+}
+
+@keyframes kotoba-sparkle-twinkle {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  40% {
+    transform: scale(1.38);
+    opacity: 0.72;
+  }
+  70% {
+    transform: scale(0.92);
+    opacity: 1;
+  }
+}
+
+@keyframes kotoba-icon-success-pop {
+  0% {
+    opacity: 0.5;
+    transform: scale(0.75);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes kotoba-sparkle-pop {
+  0% {
+    transform: scale(0.88) rotate(-10deg);
+  }
+  55% {
+    transform: scale(1.22) rotate(12deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+.kotoba-icon-success-pop {
+  animation: kotoba-icon-success-pop 210ms var(--motion-ease-spring) both;
+}
+
+.kotoba-sparkle-success {
+  animation: kotoba-sparkle-pop 320ms var(--motion-ease-spring) both;
+}
+
+/* Home (home icon.gif): welcoming roof settle + 3D swinging door */
+.kotoba-icon-home {
+  transition: transform 200ms var(--motion-ease-spring);
+}
+.kotoba-icon-home path {
+  transition: transform 200ms var(--motion-ease-spring);
+  transform-box: fill-box;
+}
+.kotoba-icon-home path:nth-child(1) {
+  transform-origin: left center;
+}
+.kotoba-icon-home path:nth-child(2) {
+  transform-origin: center bottom;
+}
+.kotoba-nav-item:hover .kotoba-icon-home,
+.kotoba-nav-item:focus-visible .kotoba-icon-home {
+  transform: translate3d(0, -1px, 0);
+}
+.kotoba-nav-item:hover .kotoba-icon-home path:nth-child(2),
+.kotoba-nav-item:focus-visible .kotoba-icon-home path:nth-child(2) {
+  animation: kotoba-gif-home-house 760ms ease-in-out 1;
+}
+.kotoba-nav-item:hover .kotoba-icon-home path:nth-child(1),
+.kotoba-nav-item:focus-visible .kotoba-icon-home path:nth-child(1) {
+  animation: kotoba-gif-home-door 760ms ease-in-out 1;
+}
+
+/* Translation (translate icon.gif): reciprocal glyph slide-swap */
+.kotoba-icon-translate {
+  transition: transform 200ms var(--motion-ease-spring);
+}
+.kotoba-icon-translate path {
+  transition: transform 200ms var(--motion-ease-spring),
+    opacity 180ms var(--motion-ease-standard);
+}
+.kotoba-nav-item:hover .kotoba-icon-translate path:nth-child(-n + 4),
+.kotoba-nav-item:focus-visible .kotoba-icon-translate path:nth-child(-n + 4),
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-translate path:nth-child(-n + 4),
+.kotoba-btn:focus-visible:not(:disabled) .kotoba-icon-translate path:nth-child(-n + 4),
+.group:hover .kotoba-icon-translate path:nth-child(-n + 4),
+.group:focus-visible .kotoba-icon-translate path:nth-child(-n + 4) {
+  animation: kotoba-gif-translate-cjk 760ms cubic-bezier(0.4, 0, 0.2, 1) 1;
+}
+.kotoba-nav-item:hover .kotoba-icon-translate path:nth-child(n + 5),
+.kotoba-nav-item:focus-visible .kotoba-icon-translate path:nth-child(n + 5),
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-translate path:nth-child(n + 5),
+.kotoba-btn:focus-visible:not(:disabled) .kotoba-icon-translate path:nth-child(n + 5),
+.group:hover .kotoba-icon-translate path:nth-child(n + 5),
+.group:focus-visible .kotoba-icon-translate path:nth-child(n + 5) {
+  animation: kotoba-gif-translate-latin 760ms cubic-bezier(0.4, 0, 0.2, 1) 1;
+}
+
+/* Text Extractor (text extractor icon.gif): radial 4-corner frame expansion + text extraction sweep */
+.kotoba-icon-scan path {
+  transition: transform 200ms var(--motion-ease-spring),
+    opacity 180ms var(--motion-ease-standard);
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.kotoba-nav-item:hover .kotoba-icon-scan path:nth-child(1),
+.kotoba-nav-item:focus-visible .kotoba-icon-scan path:nth-child(1),
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-scan path:nth-child(1) {
+  animation: kotoba-gif-scan-tl 840ms cubic-bezier(0.4, 0, 0.2, 1) 1;
+}
+.kotoba-nav-item:hover .kotoba-icon-scan path:nth-child(2),
+.kotoba-nav-item:focus-visible .kotoba-icon-scan path:nth-child(2),
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-scan path:nth-child(2) {
+  animation: kotoba-gif-scan-tr 840ms cubic-bezier(0.4, 0, 0.2, 1) 1;
+}
+.kotoba-nav-item:hover .kotoba-icon-scan path:nth-child(3),
+.kotoba-nav-item:focus-visible .kotoba-icon-scan path:nth-child(3),
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-scan path:nth-child(3) {
+  animation: kotoba-gif-scan-br 840ms cubic-bezier(0.4, 0, 0.2, 1) 1;
+}
+.kotoba-nav-item:hover .kotoba-icon-scan path:nth-child(4),
+.kotoba-nav-item:focus-visible .kotoba-icon-scan path:nth-child(4),
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-scan path:nth-child(4) {
+  animation: kotoba-gif-scan-bl 840ms cubic-bezier(0.4, 0, 0.2, 1) 1;
+}
+.kotoba-nav-item:hover .kotoba-icon-scan path:nth-child(5),
+.kotoba-nav-item:focus-visible .kotoba-icon-scan path:nth-child(5),
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-scan path:nth-child(5) {
+  animation: kotoba-gif-scan-line 520ms var(--motion-ease-enter) 40ms 1;
+}
+.kotoba-nav-item:hover .kotoba-icon-scan path:nth-child(6),
+.kotoba-nav-item:focus-visible .kotoba-icon-scan path:nth-child(6),
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-scan path:nth-child(6) {
+  animation: kotoba-gif-scan-line 520ms var(--motion-ease-enter) 105ms 1;
+}
+.kotoba-nav-item:hover .kotoba-icon-scan path:nth-child(7),
+.kotoba-nav-item:focus-visible .kotoba-icon-scan path:nth-child(7),
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-scan path:nth-child(7) {
+  animation: kotoba-gif-scan-line 520ms var(--motion-ease-enter) 170ms 1;
+}
+
+/* Saved Text / Save Text (save text icon.gif): save-press tuck + confirmation rebound */
+.kotoba-icon-bookmark {
+  transition: transform 200ms var(--motion-ease-spring);
+}
+.kotoba-icon-bookmark path,
+.kotoba-icon-bookmark line {
+  transition: transform 200ms var(--motion-ease-spring);
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.kotoba-nav-item:hover .kotoba-icon-bookmark,
+.kotoba-nav-item:focus-visible .kotoba-icon-bookmark,
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-bookmark,
+.kotoba-btn:focus-visible:not(:disabled) .kotoba-icon-bookmark {
+  animation: kotoba-gif-save-press 740ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+.kotoba-nav-item:hover .kotoba-icon-bookmark path:first-child,
+.kotoba-nav-item:focus-visible .kotoba-icon-bookmark path:first-child {
+  animation: kotoba-gif-bookmark-ribbon 740ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-bookmark line,
+.kotoba-btn:focus-visible:not(:disabled) .kotoba-icon-bookmark line {
+  animation: kotoba-gif-bookmark-plus 740ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+/* Flashcards / Create Flashcard (flashcrad icon.gif): 3-phase vertical accordion wave */
+.kotoba-icon-layers path {
+  transition: transform 220ms var(--motion-ease-spring);
+}
+.kotoba-nav-item:hover .kotoba-icon-layers path:nth-child(1),
+.kotoba-nav-item:focus-visible .kotoba-icon-layers path:nth-child(1),
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-layers path:nth-child(1),
+.kotoba-btn:focus-visible:not(:disabled) .kotoba-icon-layers path:nth-child(1),
+.group:hover .kotoba-icon-layers path:nth-child(1),
+.group:focus-visible .kotoba-icon-layers path:nth-child(1) {
+  animation: kotoba-gif-layers-top 1000ms cubic-bezier(0.45, 0.05, 0.55, 0.95) 1;
+}
+.kotoba-nav-item:hover .kotoba-icon-layers path:nth-child(3),
+.kotoba-nav-item:focus-visible .kotoba-icon-layers path:nth-child(3),
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-layers path:nth-child(3),
+.kotoba-btn:focus-visible:not(:disabled) .kotoba-icon-layers path:nth-child(3),
+.group:hover .kotoba-icon-layers path:nth-child(3),
+.group:focus-visible .kotoba-icon-layers path:nth-child(3) {
+  animation: kotoba-gif-layers-mid 1000ms cubic-bezier(0.45, 0.05, 0.55, 0.95) 1;
+}
+.kotoba-nav-item:hover .kotoba-icon-layers path:nth-child(2),
+.kotoba-nav-item:focus-visible .kotoba-icon-layers path:nth-child(2),
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-layers path:nth-child(2),
+.kotoba-btn:focus-visible:not(:disabled) .kotoba-icon-layers path:nth-child(2),
+.group:hover .kotoba-icon-layers path:nth-child(2),
+.group:focus-visible .kotoba-icon-layers path:nth-child(2) {
+  animation: kotoba-gif-layers-bot 1000ms cubic-bezier(0.45, 0.05, 0.55, 0.95) 1;
+}
+
+/* Settings Gear (settings icon.gif): smooth mechanical clockwise spin + inner hub pulse */
+.kotoba-icon-settings {
+  transition: transform 280ms var(--motion-ease-spring);
+}
+.kotoba-icon-settings circle {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform 220ms var(--motion-ease-spring);
+}
+.kotoba-trigger-surface:hover .kotoba-icon-settings,
+.kotoba-trigger-surface:focus-visible .kotoba-icon-settings {
+  animation: kotoba-gif-gear-spin 880ms cubic-bezier(0.42, 0.04, 0.22, 1) 1;
+}
+.kotoba-trigger-surface:hover .kotoba-icon-settings circle,
+.kotoba-trigger-surface:focus-visible .kotoba-icon-settings circle {
+  animation: kotoba-gif-gear-ring 880ms cubic-bezier(0.42, 0.04, 0.22, 1) 1;
+}
+.kotoba-trigger-surface[data-open="true"] .kotoba-icon-settings {
+  transform: rotate(60deg);
+}
+.kotoba-trigger-surface[data-open="true"]:hover .kotoba-icon-settings,
+.kotoba-trigger-surface[data-open="true"]:focus-visible .kotoba-icon-settings {
+  animation: kotoba-gif-gear-spin-open 880ms cubic-bezier(0.42, 0.04, 0.22, 1) 1;
+}
+
+/* Copy Icon: crisp dual-sheet diagonal peel on hover */
+.kotoba-icon-copy rect,
+.kotoba-icon-copy path {
+  transition: transform 200ms var(--motion-ease-spring);
+}
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-copy rect,
+.kotoba-btn:focus-visible:not(:disabled) .kotoba-icon-copy rect {
+  transform: translate3d(2px, -2px, 0);
+}
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-copy path,
+.kotoba-btn:focus-visible:not(:disabled) .kotoba-icon-copy path {
+  transform: translate3d(-1.5px, 1.5px, 0);
+}
+
+/* Clear / Delete Trash: mechanical lid lift on hover + crisp downward press */
+.kotoba-icon-trash {
+  transition: transform 180ms var(--motion-ease-spring);
+}
+.kotoba-icon-trash path:nth-child(1),
+.kotoba-icon-trash path:nth-child(3) {
+  transition: transform 200ms var(--motion-ease-spring);
+  transform-box: fill-box;
+  transform-origin: 85% 90%;
+}
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-trash path:nth-child(1),
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-trash path:nth-child(3),
+.kotoba-btn:focus-visible:not(:disabled) .kotoba-icon-trash path:nth-child(1),
+.kotoba-btn:focus-visible:not(:disabled) .kotoba-icon-trash path:nth-child(3) {
+  transform: translate3d(0, -2px, 0) rotate(16deg);
+}
+.kotoba-btn:active:not(:disabled) .kotoba-icon-trash {
+  transform: translate3d(0, 2px, 0) scale(0.94);
+}
+
+/* Sparkles (Vocabulary Analysis): crisp tilt + staggered star glimmer */
+.kotoba-icon-sparkle {
+  transition: transform 220ms var(--motion-ease-spring);
+}
+.kotoba-icon-sparkle path {
+  transition: transform 220ms var(--motion-ease-spring),
+    opacity 200ms var(--motion-ease-standard);
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-sparkle,
+.kotoba-btn:focus-visible:not(:disabled) .kotoba-icon-sparkle {
+  transform: rotate(14deg) scale(1.12);
+}
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-sparkle path:nth-child(2),
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-sparkle path:nth-child(3),
+.kotoba-btn:focus-visible:not(:disabled) .kotoba-icon-sparkle path:nth-child(2),
+.kotoba-btn:focus-visible:not(:disabled) .kotoba-icon-sparkle path:nth-child(3) {
+  animation: kotoba-sparkle-twinkle 620ms ease-out 0ms 1;
+}
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-sparkle path:nth-child(4),
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-sparkle path:nth-child(5),
+.kotoba-btn:focus-visible:not(:disabled) .kotoba-icon-sparkle path:nth-child(4),
+.kotoba-btn:focus-visible:not(:disabled) .kotoba-icon-sparkle path:nth-child(5) {
+  animation: kotoba-sparkle-twinkle 620ms ease-out 110ms 1;
+}
+
+/* Search Icon: subtle lens focus */
+.kotoba-icon-search {
+  transition: transform 200ms var(--motion-ease-spring),
+    color 200ms var(--motion-ease-standard);
+}
+.kotoba-search-field:hover .kotoba-icon-search,
+.kotoba-search-field:focus-within .kotoba-icon-search {
+  transform: translateY(-50%) scale(1.15) rotate(-12deg);
+  color: rgb(var(--kotoba-ai-600));
+}
+.dark .kotoba-search-field:hover .kotoba-icon-search,
+.dark .kotoba-search-field:focus-within .kotoba-icon-search {
+  color: rgb(var(--kotoba-ai-300));
+}
+
+/* Shuffle Icon: criss-cross glide */
+.kotoba-icon-shuffle path {
+  transition: transform 200ms var(--motion-ease-spring);
+}
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-shuffle path:nth-child(1),
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-shuffle path:nth-child(2) {
+  transform: translate3d(2px, -1.2px, 0);
+}
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-shuffle path:nth-child(3),
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-shuffle path:nth-child(5) {
+  transform: translate3d(2px, 1.2px, 0);
+}
+
+/* Reset / Re-capture (RotateCcw): subtle counter-clockwise turn */
+.kotoba-icon-reset {
+  transition: transform 220ms var(--motion-ease-spring);
+}
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-reset,
+.kotoba-btn:focus-visible:not(:disabled) .kotoba-icon-reset {
+  transform: rotate(-45deg);
+}
+
+/* Upload Icon: gentle upward lift on hover / drag-over */
+.kotoba-icon-upload polyline,
+.kotoba-icon-upload line {
+  transition: transform 200ms var(--motion-ease-spring);
+}
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-upload polyline,
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-upload line,
+.kotoba-dropzone:hover .kotoba-icon-upload polyline,
+.kotoba-dropzone:hover .kotoba-icon-upload line,
+.kotoba-dropzone[data-drag-over="true"] .kotoba-icon-upload polyline,
+.kotoba-dropzone[data-drag-over="true"] .kotoba-icon-upload line {
+  transform: translate3d(0, -2.8px, 0);
+}
+
+/* Camera Icon (Capture Screen Text): subtle lens focus */
+.kotoba-icon-camera {
+  transition: transform 200ms var(--motion-ease-spring);
+}
+.kotoba-icon-camera circle {
+  transition: transform 200ms var(--motion-ease-spring);
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-camera {
+  transform: scale(1.08);
+}
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-camera circle {
+  transform: scale(1.22);
+}
+
+/* Edit Pencil / Eye / Theme / Lift / Close Icons */
+.kotoba-icon-edit,
+.kotoba-icon-eye,
+.kotoba-icon-sun,
+.kotoba-icon-moon,
+.kotoba-icon-lift,
+.kotoba-icon-close {
+  transition: transform 200ms var(--motion-ease-spring);
+}
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-edit {
+  transform: rotate(-15deg) translate3d(0.8px, -0.8px, 0);
+}
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-eye {
+  transform: scale(1.15);
+}
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-sun {
+  transform: rotate(35deg) scale(1.1);
+}
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-moon {
+  transform: rotate(-18deg) scale(1.1);
+}
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-lift {
+  transform: translate3d(0, -2px, 0);
+}
+.kotoba-btn:hover:not(:disabled) .kotoba-icon-close {
+  transform: scale(1.15);
+}
+
+.kotoba-arrow-nudge {
+  transition: transform var(--motion-duration-micro) var(--motion-ease-standard),
+    color var(--motion-duration-micro) var(--motion-ease-standard);
+}
+
+.group:hover .kotoba-arrow-nudge,
+.kotoba-btn:hover:not(:disabled) .kotoba-arrow-nudge {
+  transform: translate3d(var(--motion-icon-nudge), 0, 0);
+}
+
+.kotoba-arrow-left-nudge {
+  transition: transform var(--motion-duration-micro) var(--motion-ease-standard),
+    color var(--motion-duration-micro) var(--motion-ease-standard);
+}
+
+.kotoba-btn:hover:not(:disabled) .kotoba-arrow-left-nudge {
+  transform: translate3d(calc(var(--motion-icon-nudge) * -1), 0, 0);
+}
+
+.kotoba-switch {
+  transition: background-color var(--motion-duration-micro) var(--motion-ease-standard);
+}
+
+.kotoba-switch-thumb {
+  transition: transform var(--motion-duration-micro) var(--motion-ease-spring);
+}
+
+.kotoba-range::-webkit-slider-thumb {
+  transition: transform var(--motion-duration-micro) var(--motion-ease-spring);
+}
+
+.kotoba-range:hover::-webkit-slider-thumb {
+  transform: scale(1.12);
+}
+
+/* Smooth theme/accent transitions on key surfaces (never animating backdrop-filter) */
+.kotoba-sidebar-surface {
+  transition: background-color var(--motion-duration-base) var(--motion-ease-standard),
+    border-color var(--motion-duration-base) var(--motion-ease-standard);
+}
+
+.kotoba-surface-transition {
+  transition: background-color var(--motion-duration-base) var(--motion-ease-standard),
+    border-color var(--motion-duration-base) var(--motion-ease-standard),
+    color var(--motion-duration-base) var(--motion-ease-standard);
+}
+
+/* 3D Flashcard Flip & Deck Transitions */
+.kotoba-flashcard-scene {
+  perspective: 1200px;
+}
+
+.kotoba-flashcard-inner {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+  transition: transform var(--motion-duration-flip) var(--motion-ease-spring);
+}
+
+.kotoba-flashcard-inner[data-flipped="true"] {
+  transform: rotateY(180deg);
+}
+
+.kotoba-flashcard-face {
+  position: absolute;
+  inset: 0;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.kotoba-flashcard-back {
+  transform: rotateY(180deg);
+}
+
+@keyframes kotoba-card-slide-next {
+  from {
+    opacity: 0;
+    transform: translate3d(var(--motion-card-slide), 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes kotoba-card-slide-prev {
+  from {
+    opacity: 0;
+    transform: translate3d(calc(var(--motion-card-slide) * -1), 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes kotoba-card-shuffle {
+  0% {
+    opacity: 0.4;
+    transform: scale(var(--motion-modal-scale)) rotate(-1deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+.kotoba-card-enter-next {
+  animation: kotoba-card-slide-next var(--motion-duration-enter) var(--motion-ease-enter) both;
+}
+
+.kotoba-card-enter-prev {
+  animation: kotoba-card-slide-prev var(--motion-duration-enter) var(--motion-ease-enter) both;
+}
+
+.kotoba-card-enter-shuffle {
+  animation: kotoba-card-shuffle var(--motion-duration-enter) var(--motion-ease-spring) both;
+}
+
+.kotoba-progress-fill {
+  transition: width var(--motion-duration-progress) var(--motion-ease-standard);
+}
+
+/* Reduced Motion mode: keep subtle opacity/color transitions, disable movement / 3D / scaling */
+html[data-reduced-motion="on"] .kotoba-card:hover,
+html[data-reduced-motion="on"] .kotoba-btn:active:not(:disabled),
+html[data-reduced-motion="on"] .kotoba-nav-item:hover .kotoba-nav-icon,
+html[data-reduced-motion="on"] .kotoba-nav-item:focus-visible .kotoba-nav-icon,
+html[data-reduced-motion="on"] .kotoba-nav-icon *,
+html[data-reduced-motion="on"] .kotoba-btn:hover:not(:disabled) svg,
+html[data-reduced-motion="on"] .kotoba-btn:hover:not(:disabled) svg *,
+html[data-reduced-motion="on"] .kotoba-btn:active:not(:disabled) svg,
+html[data-reduced-motion="on"] .kotoba-trigger-surface:hover .kotoba-icon-settings,
+html[data-reduced-motion="on"] .kotoba-trigger-surface[data-open="true"] .kotoba-icon-settings,
+html[data-reduced-motion="on"] .kotoba-dropzone:hover .kotoba-icon-upload *,
+html[data-reduced-motion="on"] .kotoba-brand:hover .kotoba-brand-char,
+html[data-reduced-motion="on"] .kotoba-brand:hover .kotoba-brand-name,
+html[data-reduced-motion="on"] .kotoba-brand:hover .kotoba-brand-subtitle,
+html[data-reduced-motion="on"] .group:hover .kotoba-arrow-nudge,
+html[data-reduced-motion="on"] .group:hover svg,
+html[data-reduced-motion="on"] .group:hover svg * {
+  transform: none !important;
+  filter: none !important;
+}
+
+html[data-reduced-motion="on"] .kotoba-search-field:hover .kotoba-icon-search,
+html[data-reduced-motion="on"] .kotoba-search-field:focus-within .kotoba-icon-search {
+  transform: translateY(-50%) !important;
+}
+
+html[data-reduced-motion="on"] .kotoba-progress-indeterminate,
+html[data-reduced-motion="on"] .animate-pulse,
+html[data-reduced-motion="on"] .kotoba-brand-char,
+html[data-reduced-motion="on"] .kotoba-brand-name,
+html[data-reduced-motion="on"] .kotoba-brand-subtitle,
+html[data-reduced-motion="on"] .kotoba-nav-icon,
+html[data-reduced-motion="on"] .kotoba-nav-icon *,
+html[data-reduced-motion="on"] .kotoba-btn svg,
+html[data-reduced-motion="on"] .kotoba-btn svg *,
+html[data-reduced-motion="on"] .kotoba-icon-settings,
+html[data-reduced-motion="on"] .kotoba-icon-settings *,
+html[data-reduced-motion="on"] .group svg,
+html[data-reduced-motion="on"] .group svg *,
+html[data-reduced-motion="on"] .kotoba-sparkle-success {
+  animation: none !important;
+}
+
+html[data-reduced-motion="on"] .kotoba-brand-char,
+html[data-reduced-motion="on"] .kotoba-brand-name,
+html[data-reduced-motion="on"] .kotoba-brand-subtitle {
+  opacity: 1 !important;
+  transform: none !important;
+}
+
+/* Master Toggle OFF: disable ALL non-essential animations & transitions globally */
+html[data-motion="off"] *,
+html[data-motion="off"] *::before,
+html[data-motion="off"] *::after {
+  animation: none !important;
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+
+html[data-motion="off"] .kotoba-brand-char,
+html[data-motion="off"] .kotoba-brand-name,
+html[data-motion="off"] .kotoba-brand-subtitle {
+  opacity: 1 !important;
+  transform: none !important;
+}
+
+html[data-motion="off"] .kotoba-card:hover,
+html[data-motion="off"] .kotoba-btn:active:not(:disabled),
+html[data-motion="off"] .kotoba-btn:hover:not(:disabled),
+html[data-motion="off"] .kotoba-nav-item:hover .kotoba-nav-icon,
+html[data-motion="off"] .kotoba-nav-item:focus-visible .kotoba-nav-icon,
+html[data-motion="off"] .kotoba-btn:hover:not(:disabled) svg,
+html[data-motion="off"] .kotoba-btn:hover:not(:disabled) svg *,
+html[data-motion="off"] .kotoba-btn:active:not(:disabled) svg,
+html[data-motion="off"] .kotoba-trigger-surface:hover .kotoba-icon-settings,
+html[data-motion="off"] .kotoba-trigger-surface[data-open="true"] .kotoba-icon-settings,
+html[data-motion="off"] .kotoba-dropzone:hover .kotoba-icon-upload *,
+html[data-motion="off"] .kotoba-brand:hover .kotoba-brand-char,
+html[data-motion="off"] .kotoba-brand:hover .kotoba-brand-name,
+html[data-motion="off"] .kotoba-brand:hover .kotoba-brand-subtitle,
+html[data-motion="off"] .group:hover .kotoba-arrow-nudge,
+html[data-motion="off"] .group:hover svg,
+html[data-motion="off"] .group:hover svg * {
+  transform: none !important;
+  filter: none !important;
+  box-shadow: none !important;
+}
+
+html[data-motion="off"] .kotoba-search-field:hover .kotoba-icon-search,
+html[data-motion="off"] .kotoba-search-field:focus-within .kotoba-icon-search {
+  transform: translateY(-50%) !important;
+}
+
+html[data-motion="off"] .kotoba-progress-indeterminate,
+html[data-motion="off"] .animate-pulse,
+html[data-motion="off"] .animate-spin {
+  animation: none !important;
+}
+
+/* OS prefers-reduced-motion respected automatically before hydration or when following OS */
 @media (prefers-reduced-motion: reduce) {
-  * {
-    animation-duration: 0.001ms !important;
-    transition-duration: 0.001ms !important;
+  html:not([data-reduced-motion="off"]) {
+    --motion-page-offset: 0px;
+    --motion-modal-offset: 0px;
+    --motion-modal-scale: 1;
+    --motion-card-lift: 0px;
+    --motion-press-scale: 1;
+    --motion-card-slide: 0px;
+    --motion-icon-nudge: 0px;
+    --motion-duration-flip: 0.001ms;
+    --motion-duration-wallpaper: 0.001ms;
+  }
+  html:not([data-reduced-motion="off"]) *,
+  html:not([data-reduced-motion="off"]) *::before,
+  html:not([data-reduced-motion="off"]) *::after {
+    scroll-behavior: auto !important;
+  }
+  html:not([data-reduced-motion="off"]) .kotoba-brand-char,
+  html:not([data-reduced-motion="off"]) .kotoba-brand-name,
+  html:not([data-reduced-motion="off"]) .kotoba-brand-subtitle,
+  html:not([data-reduced-motion="off"]) .kotoba-nav-icon,
+  html:not([data-reduced-motion="off"]) .kotoba-nav-icon *,
+  html:not([data-reduced-motion="off"]) .kotoba-btn svg,
+  html:not([data-reduced-motion="off"]) .kotoba-btn svg *,
+  html:not([data-reduced-motion="off"]) .kotoba-icon-settings,
+  html:not([data-reduced-motion="off"]) .kotoba-icon-settings *,
+  html:not([data-reduced-motion="off"]) .group svg,
+  html:not([data-reduced-motion="off"]) .group svg *,
+  html:not([data-reduced-motion="off"]) .kotoba-sparkle-success {
+    animation: none !important;
+  }
+  html:not([data-reduced-motion="off"]) .kotoba-brand-char,
+  html:not([data-reduced-motion="off"]) .kotoba-brand-name,
+  html:not([data-reduced-motion="off"]) .kotoba-brand-subtitle {
+    opacity: 1 !important;
+    transform: none !important;
+  }
+  html:not([data-reduced-motion="off"]) .kotoba-nav-item:hover .kotoba-nav-icon,
+  html:not([data-reduced-motion="off"]) .kotoba-btn:hover:not(:disabled) svg,
+  html:not([data-reduced-motion="off"]) .kotoba-btn:hover:not(:disabled) svg *,
+  html:not([data-reduced-motion="off"]) .kotoba-trigger-surface:hover .kotoba-icon-settings,
+  html:not([data-reduced-motion="off"]) .kotoba-trigger-surface[data-open="true"] .kotoba-icon-settings,
+  html:not([data-reduced-motion="off"]) .kotoba-brand:hover .kotoba-brand-char,
+  html:not([data-reduced-motion="off"]) .kotoba-brand:hover .kotoba-brand-name,
+  html:not([data-reduced-motion="off"]) .kotoba-brand:hover .kotoba-brand-subtitle {
+    transform: none !important;
+    filter: none !important;
   }
 }

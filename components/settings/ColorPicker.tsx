@@ -110,14 +110,14 @@ export default function ColorPicker({
                 setHexError(null);
                 onChange(presetHex);
               }}
-              className={`focus-ring relative w-7 h-7 rounded-md border transition-transform duration-150 flex items-center justify-center ${
+              className={`kotoba-btn focus-ring relative w-7 h-7 rounded-md border flex items-center justify-center ${
                 active
                   ? "scale-105 ring-2 ring-offset-2 ring-ai-500 dark:ring-offset-paper-dark border-black/20 dark:border-white/30"
                   : "border-black/15 dark:border-white/20 hover:scale-105"
               }`}
               style={{ backgroundColor: presetHex }}
             >
-              {active && <Check size={14} strokeWidth={2.5} style={{ color: checkColor }} />}
+              {active && <Check size={14} strokeWidth={2.5} className="kotoba-icon-success-pop" style={{ color: checkColor }} />}
             </button>
           );
         })}
@@ -170,10 +170,10 @@ export default function ColorPicker({
             type="button"
             onClick={handleReset}
             disabled={safeValue === defaultValue && !onReset}
-            className="focus-ring inline-flex items-center gap-1 text-[11px] text-ink-soft dark:text-ink-dark/60 hover:text-ink dark:hover:text-ink-dark border border-line dark:border-line-dark rounded px-2 py-1 disabled:opacity-40 transition-colors shrink-0"
+            className="kotoba-btn focus-ring inline-flex items-center gap-1 text-[11px] text-ink-soft dark:text-ink-dark/60 hover:text-ink dark:hover:text-ink-dark border border-line dark:border-line-dark rounded px-2 py-1 disabled:opacity-40 shrink-0"
             title={`รีเซ็ตเป็นค่าเริ่มต้น (${defaultValue})`}
           >
-            <RotateCcw size={11} /> Reset
+            <RotateCcw size={11} className="kotoba-icon-reset" /> Reset
           </button>
         </div>
 

@@ -17,6 +17,44 @@ interface DesktopStatus {
 }
 
 type KeyResult = { ok: boolean; error?: string; status?: DesktopStatus };
+type OcrEngineSetting = "auto" | "windows" | "gemini";
+type PreferredLanguageSetting = "Japanese" | "English";
+
+interface DesktopSettings {
+  shortcut: string;
+  startWithWindows: boolean;
+  minimizeToTray: boolean;
+  ocrEngine: OcrEngineSetting;
+  defaultLanguage: PreferredLanguageSetting;
+}
+
+interface OcrJobSnapshot {
+  id: string;
+  status: "running" | "done" | "error" | "cancelled";
+  engine: "windows" | "gemini";
+  startedAt: number;
+  finishedAt?: number;
+  durationMs?: number;
+  result?: string;
+  error?: string;
+  hasRetainedCrop?: boolean;
+  fallbackReason?: string;
+}
+
+interface WindowsOcrLanguageStatus {
+  supported: boolean;
+  checked: boolean;
+  availableLanguages: string[];
+  hasJapanese: boolean;
+  hasEnglish: boolean;
+  hasThai: boolean;
+  tags: {
+    ja: string | null;
+    en: string | null;
+    th: string | null;
+  };
+  error?: string;
+}
 
 // ─── Expose safe API to renderer (Next.js pages) ──────────────────────────────
 // The Gemini API key is write-only from the renderer's point of view: it can be
@@ -27,18 +65,12 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.invoke("copy-to-clipboard", text),
 
   /** Load desktop settings */
-  getSettings: (): Promise<{
-    shortcut: string;
-    startWithWindows: boolean;
-    minimizeToTray: boolean;
-  }> => ipcRenderer.invoke("get-settings"),
+  getSettings: (): Promise<DesktopSettings | null> =>
+    ipcRenderer.invoke("get-settings"),
 
   /** Save desktop settings */
-  saveSettings: (settings: {
-    shortcut?: string;
-    startWithWindows?: boolean;
-    minimizeToTray?: boolean;
-  }): Promise<boolean> => ipcRenderer.invoke("save-settings", settings),
+  saveSettings: (settings: Partial<DesktopSettings>): Promise<boolean> =>
+    ipcRenderer.invoke("save-settings", settings),
 
   /** Open URL in default browser */
   openExternal: (url: string): Promise<void> =>
@@ -56,19 +88,38 @@ contextBridge.exposeInMainWorld("electronAPI", {
   getAppVersion: (): Promise<string> =>
     ipcRenderer.invoke("get-app-version"),
 
-  /**
-   * Listen for "a captured image is waiting" notifications from the overlay.
-   * Call consumePendingOcrImage() to receive the image. Returns a cleanup function.
-   */
-  onOcrImageReady: (callback: () => void): (() => void) => {
-    const handler = () => callback();
-    ipcRenderer.on("ocr-image-ready", handler);
-    return () => ipcRenderer.removeListener("ocr-image-ready", handler);
+  /** Get the current main-owned OCR job snapshot (never includes image bytes). */
+  getCurrentOcrJob: (): Promise<OcrJobSnapshot | null> =>
+    ipcRenderer.invoke("get-current-ocr-job"),
+
+  /** Cancel the currently running main-owned OCR job. */
+  cancelOcrJob: (): Promise<OcrJobSnapshot | null> =>
+    ipcRenderer.invoke("cancel-ocr-job"),
+
+  /** Release retained crop bytes in main process memory. */
+  clearRetainedOcrCrop: (): Promise<void> =>
+    ipcRenderer.invoke("clear-retained-ocr-crop"),
+
+  /** Re-run Gemini AI Vision on the latest retained crop in main process. */
+  rereadOcrJob: (): Promise<OcrJobSnapshot | null> =>
+    ipcRenderer.invoke("reread-ocr-job"),
+
+  /** Inspect Windows WinRT OCR availability & installed language packs. */
+  getWindowsOcrStatus: (): Promise<WindowsOcrLanguageStatus | null> =>
+    ipcRenderer.invoke("get-windows-ocr-status"),
+
+  /** Listen for OCR job status/result updates pushed from main. Returns a cleanup function. */
+  onOcrJobUpdated: (callback: (snapshot: OcrJobSnapshot) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, snapshot: OcrJobSnapshot) =>
+      callback(snapshot);
+    ipcRenderer.on("ocr-job-updated", handler);
+    return () => ipcRenderer.removeListener("ocr-job-updated", handler);
   },
 
-  /** Take the pending captured image (PNG data URL) once, or null if none. */
-  consumePendingOcrImage: (): Promise<string | null> =>
-    ipcRenderer.invoke("consume-pending-ocr-image"),
+  /** Report allowlisted OCR render perf milestones to main telemetry. */
+  notifyOcrPerf: (markName: "renderer_attached" | "result_shown"): void => {
+    ipcRenderer.send("ocr-perf-event", markName);
+  },
 
   /** Listen for native screen-capture failures. Returns a cleanup function. */
   onCaptureError: (callback: (message: string) => void): (() => void) => {

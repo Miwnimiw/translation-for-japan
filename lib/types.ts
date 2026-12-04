@@ -67,6 +67,7 @@ export interface SavedTextEntry {
   result: TranslationResult;
   sourceLanguage: SourceLanguage;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export type ReviewStatus = "new" | "known";

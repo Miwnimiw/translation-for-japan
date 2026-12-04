@@ -1,19 +1,29 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 const electron_1 = require("electron");
-// Overlay preload: exposes minimal API for the selection overlay window
+// Overlay preload: exposes minimal reusable API for the live transparent selection overlay
 electron_1.contextBridge.exposeInMainWorld("overlayAPI", {
-    /** Send cropped region image back to main process */
-    sendRegion: (croppedDataURL) => {
-        electron_1.ipcRenderer.send("region-selected", croppedDataURL);
+    /** Subscribe to overlay arm events (reusable across activations). Returns an unsubscribe fn. */
+    onArm: (callback) => {
+        const handler = (_event, payload) => {
+            if (payload && typeof payload.token === "string") {
+                callback(payload);
+            }
+        };
+        electron_1.ipcRenderer.on("overlay-arm", handler);
+        return () => electron_1.ipcRenderer.removeListener("overlay-arm", handler);
     },
-    /** Cancel overlay */
-    cancel: () => {
-        electron_1.ipcRenderer.send("overlay-cancel");
+    /** Send selected region in CSS/DIP coordinates relative to the overlay window */
+    sendRegion: (payload) => {
+        electron_1.ipcRenderer.send("region-selected", payload);
     },
-    /** Listen for the screenshot to be ready */
-    onScreenshotReady: (callback) => {
-        electron_1.ipcRenderer.once("screenshot-ready", (_event, dataURL) => callback(dataURL));
+    /** Cancel overlay selection */
+    cancel: (token) => {
+        electron_1.ipcRenderer.send("overlay-cancel", token);
+    },
+    /** Notify main after the first animation frame paints following arm */
+    painted: (token) => {
+        electron_1.ipcRenderer.send("overlay-painted", token);
     },
 });
 //# sourceMappingURL=overlay-preload.js.map

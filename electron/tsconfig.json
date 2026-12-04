@@ -12,7 +12,19 @@
     "resolveJsonModule": true,
     "types": ["node", "electron"]
   },
-  "include": ["main.ts", "user-data.ts", "preload.ts", "overlay-preload.ts"],
+  "include": [
+    "main.ts",
+    "user-data.ts",
+    "perf.ts",
+    "capture-math.ts",
+    "image-hash.ts",
+    "ocr-cache.ts",
+    "ocr-job.ts",
+    "win-ocr-protocol.ts",
+    "win-ocr.ts",
+    "preload.ts",
+    "overlay-preload.ts"
+  ],
   "exclude": ["node_modules", "dist"]
 }
 

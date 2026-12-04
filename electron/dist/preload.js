@@ -19,17 +19,26 @@ electron_1.contextBridge.exposeInMainWorld("electronAPI", {
     getPlatform: () => electron_1.ipcRenderer.invoke("get-platform"),
     /** Get application version from Electron main process (app.getVersion()) */
     getAppVersion: () => electron_1.ipcRenderer.invoke("get-app-version"),
-    /**
-     * Listen for "a captured image is waiting" notifications from the overlay.
-     * Call consumePendingOcrImage() to receive the image. Returns a cleanup function.
-     */
-    onOcrImageReady: (callback) => {
-        const handler = () => callback();
-        electron_1.ipcRenderer.on("ocr-image-ready", handler);
-        return () => electron_1.ipcRenderer.removeListener("ocr-image-ready", handler);
+    /** Get the current main-owned OCR job snapshot (never includes image bytes). */
+    getCurrentOcrJob: () => electron_1.ipcRenderer.invoke("get-current-ocr-job"),
+    /** Cancel the currently running main-owned OCR job. */
+    cancelOcrJob: () => electron_1.ipcRenderer.invoke("cancel-ocr-job"),
+    /** Release retained crop bytes in main process memory. */
+    clearRetainedOcrCrop: () => electron_1.ipcRenderer.invoke("clear-retained-ocr-crop"),
+    /** Re-run Gemini AI Vision on the latest retained crop in main process. */
+    rereadOcrJob: () => electron_1.ipcRenderer.invoke("reread-ocr-job"),
+    /** Inspect Windows WinRT OCR availability & installed language packs. */
+    getWindowsOcrStatus: () => electron_1.ipcRenderer.invoke("get-windows-ocr-status"),
+    /** Listen for OCR job status/result updates pushed from main. Returns a cleanup function. */
+    onOcrJobUpdated: (callback) => {
+        const handler = (_event, snapshot) => callback(snapshot);
+        electron_1.ipcRenderer.on("ocr-job-updated", handler);
+        return () => electron_1.ipcRenderer.removeListener("ocr-job-updated", handler);
     },
-    /** Take the pending captured image (PNG data URL) once, or null if none. */
-    consumePendingOcrImage: () => electron_1.ipcRenderer.invoke("consume-pending-ocr-image"),
+    /** Report allowlisted OCR render perf milestones to main telemetry. */
+    notifyOcrPerf: (markName) => {
+        electron_1.ipcRenderer.send("ocr-perf-event", markName);
+    },
     /** Listen for native screen-capture failures. Returns a cleanup function. */
     onCaptureError: (callback) => {
         const handler = (_event, message) => callback(message);

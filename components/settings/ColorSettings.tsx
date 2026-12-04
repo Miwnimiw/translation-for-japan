@@ -31,18 +31,24 @@ export default function ColorSettings() {
         <div className="grid grid-cols-3 gap-1.5">
           {themeOptions.map(({ id, label, icon: Icon }) => {
             const active = themeMode === id;
+            const iconMotionClass =
+              id === "light"
+                ? "kotoba-icon-sun"
+                : id === "dark"
+                  ? "kotoba-icon-moon"
+                  : "kotoba-icon-lift";
             return (
               <button
                 key={id}
                 type="button"
                 onClick={() => setThemeMode(id)}
-                className={`focus-ring inline-flex items-center justify-center gap-1.5 text-xs font-medium rounded-md px-3 py-2 border transition-colors ${
+                className={`kotoba-btn focus-ring inline-flex items-center justify-center gap-1.5 text-xs font-medium rounded-md px-3 py-2 border ${
                   active
                     ? "bg-ai-600 border-ai-600 text-white"
                     : "border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/60 hover:border-ai-300"
                 }`}
               >
-                <Icon size={13} />
+                <Icon size={13} className={iconMotionClass} />
                 {label}
               </button>
             );
@@ -68,14 +74,14 @@ export default function ColorSettings() {
               transparencyEnabled: !personalization.transparencyEnabled,
             })
           }
-          className={`focus-ring relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+          className={`kotoba-switch focus-ring relative inline-flex h-5 w-9 shrink-0 items-center rounded-full ${
             personalization.transparencyEnabled
               ? "bg-ai-600"
               : "bg-line dark:bg-line-dark"
           }`}
         >
           <span
-            className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
+            className={`kotoba-switch-thumb inline-block h-3.5 w-3.5 rounded-full bg-white shadow ${
               personalization.transparencyEnabled ? "translate-x-[18px]" : "translate-x-[3px]"
             }`}
           />

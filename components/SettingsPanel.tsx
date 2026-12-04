@@ -14,6 +14,7 @@ import {
 import { SourceLanguage } from "@/lib/types";
 import { getSettings, saveSettings, clearAllData } from "@/lib/storage";
 import PersonalizationPanel from "./settings/PersonalizationPanel";
+import MotionSettings from "./settings/MotionSettings";
 
 type ApiStatus = "checking" | "connected" | "disconnected";
 
@@ -47,6 +48,8 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
   const [keyInput, setKeyInput] = useState("");
   const [keyBusy, setKeyBusy] = useState(false);
   const [keyMessage, setKeyMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [ocrEngine, setOcrEngine] = useState<DesktopOcrEngine>("gemini");
+  const [winOcrStatus, setWinOcrStatus] = useState<DesktopWindowsOcrStatus | null>(null);
 
   const statusAbortRef = useRef<AbortController | null>(null);
   const clearedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -85,7 +88,17 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
       if (!isMountedRef.current) return;
       setDesktop(s);
       if (s?.version) setAppVersion((prev) => prev ?? s.version);
-    });
+    }).catch(() => {});
+    window.electronAPI?.getSettings().then((ds) => {
+      if (!isMountedRef.current || !ds) return;
+      if (ds.ocrEngine === "auto" || ds.ocrEngine === "windows" || ds.ocrEngine === "gemini") {
+        setOcrEngine(ds.ocrEngine);
+      }
+    }).catch(() => {});
+    window.electronAPI?.getWindowsOcrStatus().then((status) => {
+      if (!isMountedRef.current) return;
+      setWinOcrStatus(status);
+    }).catch(() => {});
 
     return () => {
       isMountedRef.current = false;
@@ -136,6 +149,16 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
     // Read latest settings so changing defaultLanguage never overwrites theme mode.
     const current = getSettings();
     saveSettings({ ...current, defaultLanguage: lang });
+    if (window.electronAPI?.saveSettings) {
+      void window.electronAPI.saveSettings({ defaultLanguage: lang }).catch(() => {});
+    }
+  }
+
+  function handleOcrEngineChange(nextEngine: DesktopOcrEngine) {
+    setOcrEngine(nextEngine);
+    if (window.electronAPI?.saveSettings) {
+      void window.electronAPI.saveSettings({ ocrEngine: nextEngine }).catch(() => {});
+    }
   }
 
   function handleClearData() {
@@ -169,7 +192,7 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
               key={lang}
               type="button"
               onClick={() => setLanguage(lang)}
-              className={`focus-ring text-sm font-medium rounded-full px-4 py-2 border transition-colors ${
+              className={`kotoba-btn focus-ring text-sm font-medium rounded-full px-4 py-2 border ${
                 defaultLanguage === lang
                   ? "bg-ai-600 border-ai-600 text-white"
                   : "border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/60 hover:border-ai-300"
@@ -186,6 +209,13 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
           Personalization
         </h2>
         <PersonalizationPanel />
+      </section>
+
+      <section className={sectionSpacing}>
+        <h2 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50 mb-3">
+          Motion &amp; Animation
+        </h2>
+        <MotionSettings />
       </section>
 
       <section className={sectionSpacing}>
@@ -217,7 +247,7 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
             <button
               type="button"
               onClick={checkStatus}
-              className="focus-ring shrink-0 text-xs text-ai-700 dark:text-ai-200 border border-ai-300 dark:border-ai-500 rounded px-3 py-1.5 hover:bg-ai-50 dark:hover:bg-ai-700/20"
+              className="kotoba-btn focus-ring shrink-0 text-xs text-ai-700 dark:text-ai-200 border border-ai-300 dark:border-ai-500 rounded px-3 py-1.5 hover:bg-ai-50 dark:hover:bg-ai-700/20"
             >
               Recheck
             </button>
@@ -259,7 +289,7 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
                   type="button"
                   onClick={saveApiKey}
                   disabled={keyBusy || !keyInput.trim()}
-                  className="focus-ring inline-flex items-center gap-1.5 text-xs font-medium bg-ai-600 hover:bg-ai-700 text-white rounded px-3 py-1.5 disabled:opacity-50"
+                  className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium bg-ai-600 hover:bg-ai-700 text-white rounded px-3 py-1.5 disabled:opacity-50"
                 >
                   {keyBusy && <Loader2 size={13} className="animate-spin" />} Save
                 </button>
@@ -268,7 +298,7 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
                     type="button"
                     onClick={removeApiKey}
                     disabled={keyBusy}
-                    className="focus-ring text-xs text-vermilion border border-vermilion/40 rounded px-3 py-1.5 hover:bg-vermilion/10 disabled:opacity-50"
+                    className="kotoba-btn focus-ring text-xs text-vermilion border border-vermilion/40 rounded px-3 py-1.5 hover:bg-vermilion/10 disabled:opacity-50"
                   >
                     Remove
                   </button>
@@ -318,11 +348,74 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
                 type="button"
                 onClick={() => window.electronAPI?.openUserDataFolder()}
                 title={desktop.userDataPath}
-                className="focus-ring inline-flex items-center gap-1.5 text-xs text-ai-700 dark:text-ai-200 min-w-0"
+                className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs text-ai-700 dark:text-ai-200 rounded px-1.5 py-0.5 min-w-0"
               >
-                <FolderOpen size={13} className="shrink-0" />
+                <FolderOpen size={13} className="kotoba-icon-lift shrink-0" />
                 <span className="truncate font-mono">{desktop.userDataPath}</span>
               </button>
+            </div>
+
+            <div className="pt-3 border-t border-line dark:border-line-dark space-y-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-ink dark:text-ink-dark font-medium">OCR Engine</span>
+                <span className="text-[11px] text-ink-soft dark:text-ink-dark/50">
+                  {ocrEngine === "gemini"
+                    ? "แนะนำ: แม่นยำสูงสุด (แยก きよう/きょ, つ/っ)"
+                    : ocrEngine === "auto"
+                      ? "Windows OCR เร็วพิเศษ → Gemini fallback"
+                      : "Windows OCR เท่านั้น (0 Quota)"}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: "gemini", label: "Gemini AI" },
+                    { id: "auto", label: "Auto (Hybrid)" },
+                    { id: "windows", label: "Windows OCR" },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => handleOcrEngineChange(opt.id)}
+                    className={`kotoba-btn focus-ring rounded-md border px-2 py-1.5 text-xs font-medium ${
+                      ocrEngine === opt.id
+                        ? "border-ai-600 bg-ai-600 text-white"
+                        : "border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/70 hover:border-ai-300"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              {winOcrStatus && (
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="text-ink-soft dark:text-ink-dark/50">Windows Language Packs:</span>
+                    {[
+                      { label: "ja-JP", ok: winOcrStatus.hasJapanese },
+                      { label: "en-US", ok: winOcrStatus.hasEnglish },
+                      { label: "th-TH", ok: winOcrStatus.hasThai },
+                    ].map((pack) => (
+                      <span
+                        key={pack.label}
+                        className={`px-1.5 py-0.5 rounded font-mono border ${
+                          pack.ok
+                            ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                            : "border-line dark:border-line-dark text-ink-soft/70 dark:text-ink-dark/40"
+                        }`}
+                      >
+                        {pack.label} {pack.ok ? "✓" : "–"}
+                      </span>
+                    ))}
+                  </div>
+                  {!winOcrStatus.hasJapanese && winOcrStatus.supported && (
+                    <p className="text-[11px] text-ink-soft dark:text-ink-dark/50 leading-relaxed">
+                      หากต้องการอ่านภาษาญี่ปุ่นแบบ Local เร็วพิเศษ ให้ติดตั้งชุดภาษาญี่ปุ่นที่ Windows Settings → Time &amp; language → Language &amp; region → Add Japanese (โหมด Auto จะใช้ Gemini อัตโนมัติระหว่างนี้)
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </section>
@@ -367,12 +460,12 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
             <button
               type="button"
               onClick={() => setConfirmClear(true)}
-              className="focus-ring mt-3 text-sm font-medium text-vermilion border border-vermilion/40 rounded px-4 py-2 hover:bg-vermilion/10"
+              className="kotoba-btn focus-ring mt-3 text-sm font-medium text-vermilion border border-vermilion/40 rounded px-4 py-2 hover:bg-vermilion/10"
             >
               Clear All Data
             </button>
           ) : (
-            <div className="mt-3 flex items-center gap-2 bg-vermilion/10 rounded px-3 py-2.5">
+            <div className="kotoba-reveal mt-3 flex items-center gap-2 bg-vermilion/10 rounded px-3 py-2.5">
               <AlertTriangle size={15} className="text-vermilion shrink-0" />
               <span className="text-sm text-ink dark:text-ink-dark flex-1">
                 ยืนยันการลบข้อมูลทั้งหมด?
@@ -380,14 +473,14 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
               <button
                 type="button"
                 onClick={handleClearData}
-                className="focus-ring text-xs font-medium bg-vermilion text-white rounded px-3 py-1.5 hover:opacity-90"
+                className="kotoba-btn focus-ring text-xs font-medium bg-vermilion text-white rounded px-3 py-1.5 hover:opacity-90"
               >
                 Confirm
               </button>
               <button
                 type="button"
                 onClick={() => setConfirmClear(false)}
-                className="focus-ring text-xs text-ink-soft dark:text-ink-dark/60 rounded px-2 py-1.5"
+                className="kotoba-btn focus-ring text-xs text-ink-soft dark:text-ink-dark/60 rounded px-2 py-1.5"
               >
                 Cancel
               </button>

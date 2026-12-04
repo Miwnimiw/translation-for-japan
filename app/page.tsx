@@ -36,34 +36,34 @@ export default function DashboardPage() {
       <div className="grid sm:grid-cols-2 gap-3 mb-10">
         <Link
           href="/translation"
-          className="focus-ring group flex items-center justify-between border border-line dark:border-line-dark rounded-lg p-5 hover:border-ai-300 transition-colors"
+          className="kotoba-card focus-ring group flex items-center justify-between border border-line dark:border-line-dark rounded-lg p-5 hover:border-ai-300"
         >
           <div className="flex items-center gap-3">
             <div className="rounded-full bg-ai-50 dark:bg-ai-700/20 p-2.5 text-ai-600 dark:text-ai-300">
-              <Languages size={18} />
+              <Languages size={18} className="kotoba-icon-translate" />
             </div>
             <div>
               <p className="font-medium text-ink dark:text-ink-dark">เริ่มแปลภาษา</p>
               <p className="text-xs text-ink-soft dark:text-ink-dark/50">Japanese / English → Thai</p>
             </div>
           </div>
-          <ArrowRight size={16} className="text-ink-soft/40 group-hover:text-ai-600 dark:group-hover:text-ai-300 transition-colors" />
+          <ArrowRight size={16} className="kotoba-arrow-nudge text-ink-soft/40 group-hover:text-ai-600 dark:group-hover:text-ai-300" />
         </Link>
 
         <Link
           href="/flashcards"
-          className="focus-ring group flex items-center justify-between border border-line dark:border-line-dark rounded-lg p-5 hover:border-vermilion/40 transition-colors"
+          className="kotoba-card focus-ring group flex items-center justify-between border border-line dark:border-line-dark rounded-lg p-5 hover:border-vermilion/40"
         >
           <div className="flex items-center gap-3">
             <div className="rounded-full bg-vermilion/10 p-2.5 text-vermilion">
-              <Layers size={18} />
+              <Layers size={18} className="kotoba-icon-layers" />
             </div>
             <div>
               <p className="font-medium text-ink dark:text-ink-dark">เริ่มทบทวน Flashcards</p>
               <p className="text-xs text-ink-soft dark:text-ink-dark/50">{cards.length} การ์ดพร้อมทบทวน</p>
             </div>
           </div>
-          <ArrowRight size={16} className="text-ink-soft/40 group-hover:text-vermilion transition-colors" />
+          <ArrowRight size={16} className="kotoba-arrow-nudge text-ink-soft/40 group-hover:text-vermilion" />
         </Link>
       </div>
 
@@ -85,7 +85,7 @@ export default function DashboardPage() {
             {vocab.slice(0, 5).map((v) => (
               <li
                 key={v.id}
-                className="flex items-baseline gap-3 border border-line dark:border-line-dark rounded px-4 py-2.5"
+                className="kotoba-surface-transition flex items-baseline gap-3 border border-line dark:border-line-dark hover:border-ai-300/80 dark:hover:border-ai-500/70 rounded px-4 py-2.5"
               >
                 <span
                   className={
@@ -110,7 +110,7 @@ export default function DashboardPage() {
 
 function StatCard({ label, value }: { label: string; value: number }) {
   return (
-    <div className="border border-line dark:border-line-dark rounded-lg p-4">
+    <div className="kotoba-card border border-line dark:border-line-dark hover:border-ai-300/80 dark:hover:border-ai-500/70 rounded-lg p-4">
       <p className="font-display text-2xl text-ink dark:text-ink-dark">{value}</p>
       <p className="text-xs text-ink-soft dark:text-ink-dark/50 mt-0.5">{label}</p>
     </div>

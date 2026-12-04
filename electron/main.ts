@@ -20,6 +20,8 @@ import * as http from "http";
 import * as net from "net";
 import * as fs from "fs";
 import * as os from "os";
+import * as crypto from "crypto";
+import { performance } from "perf_hooks";
 import {
   resolveUserDataConfig,
   runSafeMigration,
@@ -29,6 +31,35 @@ import {
   AppRuntimeMode,
   MigrationResult,
 } from "./user-data";
+import { createCapturePerfRecorder } from "./perf";
+import {
+  computeCropRect,
+  selectDisplaySource,
+  computeClampedDimensions,
+  computeWindowsOcrDimensions,
+  chooseCropEncoding,
+  CROP_MAX_LONGEST_EDGE_PX,
+  CROP_JPEG_QUALITY,
+  CROP_LOSSLESS_PNG_MAX_BYTES,
+} from "./capture-math";
+import {
+  createOcrJobManager,
+  dispatchOcrToLocalServer,
+  OcrJobSnapshot,
+} from "./ocr-job";
+import {
+  OcrEngineSetting,
+  OcrRouteDecision,
+  PreferredLanguageSetting,
+  decideOcrRoute,
+} from "./win-ocr-protocol";
+import { createWindowsOcrWorkerManager } from "./win-ocr";
+import {
+  DHASH_GRID_HEIGHT,
+  DHASH_GRID_WIDTH,
+  computeDHashFromPixels,
+} from "./image-hash";
+import { createPersistentOcrCache } from "./ocr-cache";
 
 // ─── Environment & Isolated User Data Profile ────────────────────────────────
 // Modes:
@@ -101,7 +132,10 @@ if (!USER_DATA_CONFIG.isTemporarySmokeProfile) {
 
 const SETTINGS_FILE = path.join(USER_DATA, "settings.json");
 const API_KEY_FILE = path.join(USER_DATA, "gemini-key.bin");
+const OCR_CACHE_FILE = path.join(USER_DATA, "ocr-cache.json");
 const LOG_DIR = path.join(USER_DATA, "logs");
+
+const ocrDiskCache = createPersistentOcrCache({ filePath: OCR_CACHE_FILE });
 
 // ─── Single instance ──────────────────────────────────────────────────────────
 const gotLock = app.requestSingleInstanceLock();
@@ -112,33 +146,64 @@ if (!gotLock) {
 // ─── State ────────────────────────────────────────────────────────────────────
 let mainWindow: BrowserWindow | null = null;
 let overlayWindow: BrowserWindow | null = null;
+let overlayCreatePromise: Promise<BrowserWindow> | null = null;
+let overlayIdleTimer: ReturnType<typeof setTimeout> | null = null;
+let overlayPrewarmTimer: ReturnType<typeof setTimeout> | null = null;
 let tray: Tray | null = null;
 let serverProc: Electron.UtilityProcess | null = null;
 let serverStopping = false;
+let nextServerReady = false;
 let isQuitting = false;
 let shortcutRegistered = false;
 let captureInProgress = false;
 let hiddenForCapture = false;
-let pendingOcrImage: string | null = null;
+let mainWindowHiddenAtMs = 0;
+let pendingMainNavigation: string | null = null;
+
+interface ArmedCaptureState {
+  token: string;
+  displayId: number;
+  displayBounds: Electron.Rectangle;
+  displayScale: number;
+}
+let armedCapture: ArmedCaptureState | null = null;
 
 // ─── Settings ─────────────────────────────────────────────────────────────────
 interface AppSettings {
   shortcut: string;
   startWithWindows: boolean;
   minimizeToTray: boolean;
+  ocrEngine: OcrEngineSetting;
+  defaultLanguage: PreferredLanguageSetting;
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
   shortcut: "CommandOrControl+Shift+E",
   startWithWindows: false,
   minimizeToTray: true,
+  ocrEngine: "gemini",
+  defaultLanguage: "Japanese",
 };
+
+function normalizeOcrEngine(raw: unknown): OcrEngineSetting {
+  return raw === "auto" || raw === "windows" || raw === "gemini" ? raw : "gemini";
+}
+
+function normalizePreferredLanguage(raw: unknown): PreferredLanguageSetting {
+  return raw === "English" ? "English" : "Japanese";
+}
 
 function loadSettings(): AppSettings {
   try {
     if (fs.existsSync(SETTINGS_FILE)) {
       const raw = fs.readFileSync(SETTINGS_FILE, "utf-8");
-      const merged: AppSettings = { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+      const parsed = JSON.parse(raw) as Partial<AppSettings>;
+      const merged: AppSettings = {
+        ...DEFAULT_SETTINGS,
+        ...parsed,
+        ocrEngine: normalizeOcrEngine(parsed?.ocrEngine),
+        defaultLanguage: normalizePreferredLanguage(parsed?.defaultLanguage),
+      };
       // Old builds defaulted to Ctrl+Shift+T; the Text Extractor shortcut is Ctrl+Shift+E.
       if (merged.shortcut === "CommandOrControl+Shift+T") merged.shortcut = DEFAULT_SETTINGS.shortcut;
       return merged;
@@ -273,9 +338,11 @@ async function waitForUrl(url: string, timeoutMs: number, isAlive: () => boolean
 class PortInUseError extends Error {}
 
 async function startNextServer(): Promise<void> {
+  nextServerReady = false;
   if (IS_DEV) {
     // `npm run electron:dev` already runs `next dev -p 3399`
     await waitForUrl(NEXT_URL, 120_000);
+    nextServerReady = true;
     return;
   }
 
@@ -323,6 +390,7 @@ async function startNextServer(): Promise<void> {
   proc.stderr?.on("data", (d: Buffer) => logServer(d.toString()));
   proc.on("exit", (code) => {
     alive = false;
+    nextServerReady = false;
     logServer(`=== server exited with code ${code} ===\n`);
     if (serverProc === proc) serverProc = null;
     if (!serverStopping && !isQuitting) {
@@ -331,9 +399,27 @@ async function startNextServer(): Promise<void> {
   });
 
   await waitForUrl(`http://${SERVER_HOST}:${NEXT_PORT}/`, 60_000, () => alive);
+  nextServerReady = true;
+}
+
+async function ensureNextServerReady(signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    const err = new Error("Aborted");
+    err.name = "AbortError";
+    throw err;
+  }
+  if (nextServerReady) return;
+  await waitForUrl(`http://${SERVER_HOST}:${NEXT_PORT}/`, 30_000, () => !signal?.aborted && !isQuitting);
+  if (signal?.aborted) {
+    const err = new Error("Aborted");
+    err.name = "AbortError";
+    throw err;
+  }
+  nextServerReady = true;
 }
 
 function stopNextServer(): Promise<void> {
+  nextServerReady = false;
   const proc = serverProc;
   if (!proc) return Promise.resolve();
   serverStopping = true;
@@ -396,6 +482,18 @@ function createMainWindow(): BrowserWindow {
     if (!isAppUrl(url)) {
       e.preventDefault();
       if (/^https?:\/\//.test(url)) shell.openExternal(url);
+    }
+  });
+
+  // Flush any queued route navigation (e.g. capture completed while mainWindow was still booting)
+  win.webContents.on("did-finish-load", () => {
+    if (!pendingMainNavigation) return;
+    const loaded = win.webContents.getURL();
+    if (!isAppUrl(loaded)) return;
+    const targetRoute = pendingMainNavigation;
+    pendingMainNavigation = null;
+    if (new URL(loaded).pathname !== targetRoute) {
+      win.webContents.send("navigate-to", targetRoute);
     }
   });
 
@@ -510,66 +608,273 @@ function registerShortcut(): void {
   }
 }
 
-// ─── Screen Capture Overlay ───────────────────────────────────────────────────
+// ─── Screen Capture Overlay (Phase 1 Instant Overlay + Phase 2 OcrJob) ────────
+const OVERLAY_PREWARM_DELAY_MS = 2_000;
+const OVERLAY_IDLE_RECLAIM_MS = 10 * 60 * 1000; // 10 min idle → destroy hidden overlay to reclaim RAM
+const OVERLAY_HIDE_SETTLE_MS = 40; // ~2 frames after overlay.hide() before desktopCapturer
+const MAIN_HIDE_MIN_SETTLE_MS = 60; // guard if mouseup arrives < 60ms after non-blocking mainWindow.hide()
+const MIN_SELECTION_DIP = 10;
+
+const capturePerf = createCapturePerfRecorder(
+  () => process.env.KOTOBA_PERF === "1" || !app.isPackaged
+);
+const perfMark = (name: string): void => capturePerf.mark(name);
+const perfFlush = (label: string): void => capturePerf.flush(label);
+
+function getWinOcrWorkerScriptPath(): string {
+  return app.isPackaged
+    ? path.join(process.resourcesPath, "ocr", "win-ocr-worker.ps1")
+    : path.join(PROJECT_ROOT, "electron", "resources", "win-ocr-worker.ps1");
+}
+
+const winOcrWorker = createWindowsOcrWorkerManager({
+  scriptPath: getWinOcrWorkerScriptPath(),
+  tempDir: app.getPath("temp"),
+});
+
+async function dispatchGeminiCrop(
+  crop: { buffer: Buffer; mimeType: "image/png" | "image/jpeg"; filename: string },
+  signal: AbortSignal
+) {
+  await ensureNextServerReady(signal);
+  return dispatchOcrToLocalServer(`http://${SERVER_HOST}:${NEXT_PORT}/api/ocr`, crop, signal);
+}
+
+const ocrJobManager = createOcrJobManager({
+  dispatch: async (crop, signal, options) => {
+    const storeCache = (text: string, engine: "windows" | "gemini") => {
+      if (!text.trim() || (!crop.sha256 && !crop.dHash)) return;
+      ocrDiskCache.store({
+        sha256: crop.sha256 ?? "",
+        dHash: crop.dHash ?? "",
+        width: crop.width,
+        height: crop.height,
+        text,
+        engine,
+      });
+    };
+
+    if (!options?.bypassCache && (crop.sha256 || crop.dHash)) {
+      const hit = ocrDiskCache.lookup({
+        sha256: crop.sha256,
+        dHash: crop.dHash,
+        width: crop.width,
+        height: crop.height,
+      });
+      if (hit) {
+        capturePerf.logMetric("cache_hit", {
+          engine: hit.entry.engine,
+          matchType: hit.matchType,
+          hammingDistance: hit.hammingDistance,
+        });
+        return {
+          text: hit.entry.text,
+          httpStatus: 200,
+          engine: hit.entry.engine,
+          fromCache: true,
+          cacheMatchType: hit.matchType,
+        };
+      }
+    }
+
+    if (options?.forceEngine === "gemini") {
+      capturePerf.logMetric("route", { engine: "gemini", reason: "reread_forced_gemini" });
+      const res = await dispatchGeminiCrop(crop, signal);
+      if (res.text && res.text.trim().length > 0) {
+        storeCache(res.text.trim(), "gemini");
+      }
+      return res;
+    }
+
+    const desktopSettings = loadSettings();
+    let cachedLangs = winOcrWorker.getCachedLanguages();
+
+    // Pre-route check before potentially booting the worker (e.g. gemini mode, non-win32, or vertical heuristic).
+    const initialDecision = decideOcrRoute({
+      platform: process.platform,
+      ocrEngine: desktopSettings.ocrEngine,
+      defaultLanguage: desktopSettings.defaultLanguage,
+      cropWidth: crop.width,
+      cropHeight: crop.height,
+      availableLanguages: cachedLangs,
+      workerAvailable: winOcrWorker.isSupported(),
+    });
+
+    if (initialDecision.action === "run-gemini") {
+      capturePerf.logMetric("route", { engine: "gemini", reason: initialDecision.reason });
+      const res = await dispatchGeminiCrop(crop, signal);
+      if (res.text && res.text.trim().length > 0) {
+        storeCache(res.text.trim(), "gemini");
+      }
+      return res;
+    }
+    if (initialDecision.action === "error") {
+      throw new Error(initialDecision.message);
+    }
+
+    // If languages were not probed yet, probe once so we get exact installed WinRT language tags (e.g. "ja" vs "en-US").
+    let decision: OcrRouteDecision = initialDecision;
+    if (cachedLangs === null) {
+      const probed = await winOcrWorker.getLanguageStatus(true);
+      if (signal.aborted) {
+        const err = new Error("Aborted");
+        err.name = "AbortError";
+        throw err;
+      }
+      cachedLangs = probed.checked && !probed.error ? probed.availableLanguages : [];
+      decision = decideOcrRoute({
+        platform: process.platform,
+        ocrEngine: desktopSettings.ocrEngine,
+        defaultLanguage: desktopSettings.defaultLanguage,
+        cropWidth: crop.width,
+        cropHeight: crop.height,
+        availableLanguages: cachedLangs,
+        workerAvailable: winOcrWorker.isSupported() && !probed.error,
+      });
+      if (decision.action === "run-gemini") {
+        capturePerf.logMetric("route", { engine: "gemini", reason: decision.reason });
+        const res = await dispatchGeminiCrop(crop, signal);
+        if (res.text && res.text.trim().length > 0) {
+          storeCache(res.text.trim(), "gemini");
+        }
+        return res;
+      }
+      if (decision.action === "error") {
+        throw new Error(decision.message);
+      }
+    }
+
+    // Attempt local Windows WinRT OCR (always prefer lossless 2x-upscaled PNG when prepared).
+    const winBuffer = options?.localPngBuffer ?? crop.buffer;
+    const winExt: "png" | "jpg" = options?.localPngBuffer
+      ? "png"
+      : crop.mimeType === "image/jpeg"
+        ? "jpg"
+        : "png";
+    try {
+      const winRes = await winOcrWorker.recognize(winBuffer, winExt, decision.langTag, signal);
+      if (winRes.text && winRes.text.trim().length > 0) {
+        capturePerf.logMetric("route", {
+          engine: "windows",
+          lang: winRes.lang || decision.langTag,
+          reason: decision.reason,
+        });
+        const cleanWinText = winRes.text.trim();
+        storeCache(cleanWinText, "windows");
+        return {
+          text: cleanWinText,
+          httpStatus: 200,
+          engine: "windows",
+        };
+      }
+      if (!decision.allowGeminiFallback) {
+        throw new Error(
+          "Windows OCR ไม่พบข้อความที่อ่านได้ในพื้นที่นี้ (สามารถกด 'อ่านใหม่ด้วย AI' หรือเปลี่ยนเป็นโหมด Auto)"
+        );
+      }
+      capturePerf.logMetric("route", { engine: "gemini", reason: "windows_empty_fallback" });
+      const gemRes = await dispatchGeminiCrop(crop, signal);
+      if (gemRes.text && gemRes.text.trim().length > 0) {
+        storeCache(gemRes.text.trim(), "gemini");
+      }
+      return { ...gemRes, engine: "gemini", fallbackReason: "windows_empty_fallback" };
+    } catch (err) {
+      if (signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+        throw err;
+      }
+      if (!decision.allowGeminiFallback) {
+        throw err;
+      }
+      const fallbackReason =
+        err instanceof Error && err.message === "WIN_OCR_TIMEOUT"
+          ? "windows_timeout_fallback"
+          : "windows_error_fallback";
+      capturePerf.logMetric("route", { engine: "gemini", reason: fallbackReason });
+      const gemRes = await dispatchGeminiCrop(crop, signal);
+      if (gemRes.text && gemRes.text.trim().length > 0) {
+        storeCache(gemRes.text.trim(), "gemini");
+      }
+      return { ...gemRes, engine: "gemini", fallbackReason };
+    }
+  },
+  onUpdate: (snapshot: OcrJobSnapshot) => {
+    if (mainWindow && !mainWindow.isDestroyed() && isAppUrl(mainWindow.webContents.getURL())) {
+      mainWindow.webContents.send("ocr-job-updated", snapshot);
+    }
+  },
+  onPerfMark: perfMark,
+  onPerfFlush: perfFlush,
+});
+
+function clearOverlayIdleTimer(): void {
+  if (overlayIdleTimer) {
+    clearTimeout(overlayIdleTimer);
+    overlayIdleTimer = null;
+  }
+}
+
+function scheduleOverlayIdleReclaim(): void {
+  clearOverlayIdleTimer();
+  if (isQuitting || !overlayWindow || overlayWindow.isDestroyed()) return;
+  overlayIdleTimer = setTimeout(() => {
+    overlayIdleTimer = null;
+    if (captureInProgress || armedCapture) return;
+    destroyOverlayWindow();
+  }, OVERLAY_IDLE_RECLAIM_MS);
+}
+
+function destroyOverlayWindow(): void {
+  clearOverlayIdleTimer();
+  overlayCreatePromise = null;
+  const win = overlayWindow;
+  overlayWindow = null;
+  if (win && !win.isDestroyed()) {
+    win.destroy();
+  }
+}
+
 function restoreAfterCapture(): void {
   captureInProgress = false;
-  if (hiddenForCapture && mainWindow && !mainWindow.isVisible()) mainWindow.showInactive();
+  if (hiddenForCapture && mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+    mainWindow.showInactive();
+  }
   hiddenForCapture = false;
 }
 
 function notifyCaptureError(message: string): void {
-  if (mainWindow && isAppUrl(mainWindow.webContents.getURL())) {
+  if (mainWindow && !mainWindow.isDestroyed() && isAppUrl(mainWindow.webContents.getURL())) {
     mainWindow.webContents.send("ocr-capture-error", message);
   } else {
     dialog.showErrorBox("Kotoba – Screen Capture", message);
   }
 }
 
-async function triggerScreenCapture(): Promise<void> {
-  if (captureInProgress) {
-    overlayWindow?.focus();
-    return;
+function handleOverlayGone(reason: "closed" | "crashed"): void {
+  clearOverlayIdleTimer();
+  overlayWindow = null;
+  overlayCreatePromise = null;
+  if (captureInProgress || armedCapture) {
+    armedCapture = null;
+    restoreAfterCapture();
+    perfFlush(reason);
   }
-  captureInProgress = true;
+}
 
-  try {
-    // Hide Kotoba itself so it does not appear in the screenshot.
-    hiddenForCapture = false;
-    if (mainWindow && mainWindow.isVisible() && !mainWindow.isMinimized()) {
-      hiddenForCapture = true;
-      mainWindow.hide();
-      await new Promise((r) => setTimeout(r, 250));
-    }
+function ensureOverlayWindow(): Promise<BrowserWindow> {
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    return Promise.resolve(overlayWindow);
+  }
+  if (overlayCreatePromise) {
+    return overlayCreatePromise;
+  }
 
-    // Capture the display under the mouse cursor at full physical resolution.
-    const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-    const scale = display.scaleFactor || 1;
-    const sources = await desktopCapturer.getSources({
-      types: ["screen"],
-      thumbnailSize: {
-        width: Math.round(display.size.width * scale),
-        height: Math.round(display.size.height * scale),
-      },
-    });
-    if (!sources.length) throw new Error("ไม่พบหน้าจอสำหรับจับภาพ (no screen sources available)");
-
-    const source = sources.find((s) => s.display_id === String(display.id)) ?? sources[0];
-    if (source.thumbnail.isEmpty()) {
-      throw new Error("Windows ไม่อนุญาตให้จับภาพหน้าจอ (empty screenshot)");
-    }
-    const imageDataURL = source.thumbnail.toDataURL();
-
-    if (overlayWindow) {
-      overlayWindow.destroy();
-      overlayWindow = null;
-    }
-
-    const { x, y, width, height } = display.bounds;
-    overlayWindow = new BrowserWindow({
-      x,
-      y,
-      width,
-      height,
+  const primaryBounds = screen.getPrimaryDisplay().bounds;
+  const creation = (async () => {
+    const win = new BrowserWindow({
+      x: primaryBounds.x,
+      y: primaryBounds.y,
+      width: primaryBounds.width,
+      height: primaryBounds.height,
       frame: false,
       transparent: true,
       alwaysOnTop: true,
@@ -588,40 +893,331 @@ async function triggerScreenCapture(): Promise<void> {
       },
     });
 
-    overlayWindow.setAlwaysOnTop(true, "screen-saver");
-    overlayWindow.setBounds({ x, y, width, height });
-    await overlayWindow.loadFile(OVERLAY_HTML);
-    overlayWindow.webContents.send("screenshot-ready", imageDataURL);
-    overlayWindow.show();
-    overlayWindow.focus();
-
-    overlayWindow.on("closed", () => {
-      overlayWindow = null;
-      captureInProgress = false;
+    win.on("closed", () => {
+      if (overlayWindow === win) {
+        handleOverlayGone("closed");
+      }
     });
+
+    win.webContents.on("render-process-gone", () => {
+      if (overlayWindow === win) {
+        if (!win.isDestroyed()) {
+          win.destroy();
+        }
+        handleOverlayGone("crashed");
+      }
+    });
+
+    await win.loadFile(OVERLAY_HTML);
+    if (win.isDestroyed()) {
+      throw new Error("Overlay window was destroyed before finishing load");
+    }
+    overlayWindow = win;
+    return win;
+  })();
+
+  overlayCreatePromise = creation.finally(() => {
+    if (overlayCreatePromise === creation) {
+      overlayCreatePromise = null;
+    }
+  });
+
+  return overlayCreatePromise;
+}
+
+async function triggerScreenCapture(): Promise<void> {
+  if (captureInProgress) {
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      overlayWindow.focus();
+    }
+    return;
+  }
+  captureInProgress = true;
+  clearOverlayIdleTimer();
+  perfMark("hotkey");
+
+  try {
+    // Non-blocking hide: capture happens at mouseup, so Kotoba is already gone without a 250ms sleep.
+    hiddenForCapture = false;
+    mainWindowHiddenAtMs = 0;
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()) {
+      hiddenForCapture = true;
+      mainWindowHiddenAtMs = performance.now();
+      mainWindow.hide();
+    }
+    perfMark("hide_done");
+
+    const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    const win = await ensureOverlayWindow();
+    perfMark("overlay_ready");
+
+    if (win.isDestroyed()) {
+      throw new Error("Overlay window is unavailable");
+    }
+
+    const token = crypto.randomUUID();
+    armedCapture = {
+      token,
+      displayId: display.id,
+      displayBounds: { ...display.bounds },
+      displayScale: display.scaleFactor || 1,
+    };
+
+    win.setBounds(display.bounds);
+    win.setAlwaysOnTop(true, "screen-saver");
+    win.webContents.send("overlay-arm", { token });
+    win.show();
+    win.focus();
+    perfMark("overlay_shown");
   } catch (err) {
     console.error("[Kotoba] Screen capture error:", err);
-    overlayWindow?.destroy();
-    overlayWindow = null;
+    armedCapture = null;
+    destroyOverlayWindow();
     restoreAfterCapture();
+    perfFlush("error");
     notifyCaptureError(err instanceof Error ? err.message : String(err));
   }
 }
 
-/** Route a captured image to the Text Extractor page (/ocr), wherever the user is. */
-function deliverPendingOcrImage(): void {
-  if (!mainWindow) {
+/** Focus Kotoba and route the renderer to /ocr without losing navigation during startup. */
+function deliverOcrRoute(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    pendingMainNavigation = null;
     const win = createMainWindow();
     win.loadURL(`${NEXT_URL}/ocr`);
     return;
   }
   showMainWindow();
   const current = mainWindow.webContents.getURL();
-  if (!isAppUrl(current)) return; // still booting; /ocr will pick it up when opened
-  if (new URL(current).pathname === "/ocr") {
-    mainWindow.webContents.send("ocr-image-ready");
-  } else {
+  if (!isAppUrl(current)) {
+    pendingMainNavigation = "/ocr";
+    return;
+  }
+  pendingMainNavigation = null;
+  if (new URL(current).pathname !== "/ocr") {
     mainWindow.webContents.send("navigate-to", "/ocr");
+  }
+}
+
+interface RawOverlayRegionPayload {
+  token?: unknown;
+  x?: unknown;
+  y?: unknown;
+  width?: unknown;
+  height?: unknown;
+}
+
+async function handleRegionSelected(payload: RawOverlayRegionPayload): Promise<void> {
+  const armed = armedCapture;
+  if (!armed) return;
+  if (
+    !payload ||
+    typeof payload !== "object" ||
+    typeof payload.token !== "string" ||
+    payload.token !== armed.token
+  ) {
+    return;
+  }
+
+  const { x, y, width, height } = payload;
+  if (
+    typeof x !== "number" ||
+    typeof y !== "number" ||
+    typeof width !== "number" ||
+    typeof height !== "number" ||
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height)
+  ) {
+    return;
+  }
+
+  if (width < MIN_SELECTION_DIP || height < MIN_SELECTION_DIP) {
+    return;
+  }
+  if (
+    x >= armed.displayBounds.width ||
+    y >= armed.displayBounds.height ||
+    x + width <= 0 ||
+    y + height <= 0
+  ) {
+    return;
+  }
+
+  armedCapture = null;
+  perfMark("region_received");
+
+  try {
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      overlayWindow.hide();
+      scheduleOverlayIdleReclaim();
+    }
+
+    // Wait for ~2 frames after overlay hide (and enforce >= 60ms after non-blocking mainWindow.hide).
+    const mainHideRemaining =
+      hiddenForCapture && mainWindowHiddenAtMs > 0
+        ? Math.max(0, MAIN_HIDE_MIN_SETTLE_MS - (performance.now() - mainWindowHiddenAtMs))
+        : 0;
+    const settleWaitMs = Math.max(OVERLAY_HIDE_SETTLE_MS, Math.ceil(mainHideRemaining));
+    if (settleWaitMs > 0) {
+      await new Promise((r) => setTimeout(r, settleWaitMs));
+    }
+
+    const allDisplays = screen.getAllDisplays();
+    const display = allDisplays.find((d) => d.id === armed.displayId);
+    if (!display) {
+      throw new Error("หน้าจอที่เลือกถูกถอดออกระหว่างจับภาพ กรุณาลองใหม่");
+    }
+
+    const scale = display.scaleFactor || armed.displayScale || 1;
+    const sources = await desktopCapturer.getSources({
+      types: ["screen"],
+      thumbnailSize: {
+        width: Math.round(display.size.width * scale),
+        height: Math.round(display.size.height * scale),
+      },
+    });
+    perfMark("sources_done");
+
+    if (!sources.length) {
+      throw new Error("ไม่พบหน้าจอสำหรับจับภาพ (no screen sources available)");
+    }
+
+    const source = selectDisplaySource(
+      sources,
+      display.id,
+      allDisplays.map((d) => d.id)
+    );
+    if (!source) {
+      throw new Error("ไม่สามารถระบุหน้าจอที่ตรงกับตำแหน่งเมาส์ได้บนระบบหลายหน้าจอ");
+    }
+    if (source.thumbnail.isEmpty()) {
+      throw new Error("Windows ไม่อนุญาตให้จับภาพหน้าจอ (empty screenshot)");
+    }
+
+    const imageSize = source.thumbnail.getSize();
+    const cropRect = computeCropRect(
+      { x, y, width, height },
+      { width: display.bounds.width, height: display.bounds.height },
+      imageSize
+    );
+
+    const rawCroppedImage = source.thumbnail.crop(cropRect);
+    const croppedSize = rawCroppedImage.getSize();
+
+    // Compute 64-bit perceptual dHash & flat/blank region guard (< 0.5 ms in C++ NativeImage).
+    let cropDHash: string | undefined;
+    try {
+      const tinyBitmap = rawCroppedImage
+        .resize({ width: DHASH_GRID_WIDTH, height: DHASH_GRID_HEIGHT, quality: "good" })
+        .toBitmap();
+      const hashMetrics = computeDHashFromPixels(tinyBitmap, "bgra");
+      cropDHash = hashMetrics.dHash;
+      if (hashMetrics.isLikelyBlank) {
+        captureInProgress = false;
+        hiddenForCapture = false;
+        restoreAfterCapture();
+        perfFlush("blank_crop_skipped");
+        notifyCaptureError(
+          "พื้นที่ที่เลือกไม่มีข้อความ (ภาพพื้นหลังเรียบ) กรุณาลากเลือกบริเวณที่มีตัวหนังสือ"
+        );
+        return;
+      }
+    } catch {
+      // Never block capture if thumbnail hashing fails unexpectedly.
+    }
+
+    const desktopSettings = loadSettings();
+    const useWindowsCandidate =
+      process.platform === "win32" && desktopSettings.ocrEngine !== "gemini";
+
+    // Prepare lossless (2x-upscaled for small text) PNG specifically for local Windows WinRT OCR
+    // so JPEG ringing never degrades small Japanese punctuation (、, 。, ゛, ゜, ー).
+    let localPngBuffer: Buffer | undefined;
+    let winDims: ReturnType<typeof computeWindowsOcrDimensions> | null = null;
+    if (useWindowsCandidate) {
+      winDims = computeWindowsOcrDimensions(croppedSize.width, croppedSize.height);
+      const winImage = winDims.resized
+        ? rawCroppedImage.resize({
+            width: winDims.width,
+            height: winDims.height,
+            quality: "best",
+          })
+        : rawCroppedImage;
+      localPngBuffer = winImage.toPNG();
+    }
+
+    // Prepare compact Gemini-ready crop (clamped <= 1600 px, smart PNG vs JPEG q=90).
+    const clamped = computeClampedDimensions(
+      croppedSize.width,
+      croppedSize.height,
+      CROP_MAX_LONGEST_EDGE_PX
+    );
+    const geminiImage = clamped.resized
+      ? rawCroppedImage.resize({
+          width: clamped.width,
+          height: clamped.height,
+          quality: "best",
+        })
+      : rawCroppedImage;
+
+    const geminiPng =
+      !clamped.resized && winDims && !winDims.resized && localPngBuffer
+        ? localPngBuffer
+        : geminiImage.toPNG();
+    // Skip JPEG encoding completely when lossless PNG is already compact (<= 120 KB):
+    // faster capture and zero chroma blur on small Japanese kana (っ/つ, ょ/よ).
+    const geminiJpeg =
+      geminiPng.length > CROP_LOSSLESS_PNG_MAX_BYTES
+        ? geminiImage.toJPEG(CROP_JPEG_QUALITY)
+        : Buffer.alloc(0);
+    const encoded = chooseCropEncoding(geminiPng, geminiJpeg);
+    capturePerf.logMetric("encode", {
+      pngBytes: encoded.pngBytes,
+      jpegBytes: encoded.jpegBytes,
+      chosenBytes: encoded.chosenBytes,
+      mime: encoded.mimeType,
+      width: clamped.width,
+      height: clamped.height,
+      resized: clamped.resized,
+      ...(winDims && localPngBuffer
+        ? {
+            winOcrWidth: winDims.width,
+            winOcrHeight: winDims.height,
+            winOcrUpscaled: winDims.upscaled,
+            winOcrPngBytes: localPngBuffer.length,
+          }
+        : {}),
+    });
+    perfMark("crop_done");
+
+    captureInProgress = false;
+    hiddenForCapture = false;
+
+    // Start OCR immediately in parallel with focusing mainWindow + navigating to /ocr.
+    const cropSha256 = crypto.createHash("sha256").update(encoded.buffer).digest("hex");
+    const initialEngine = useWindowsCandidate ? "windows" : "gemini";
+    ocrJobManager.startJob(
+      {
+        buffer: encoded.buffer,
+        mimeType: encoded.mimeType,
+        filename: encoded.filename,
+        width: clamped.width,
+        height: clamped.height,
+        capturedAt: Date.now(),
+        sha256: cropSha256,
+        ...(cropDHash ? { dHash: cropDHash } : {}),
+      },
+      initialEngine,
+      localPngBuffer ? { localPngBuffer } : undefined
+    );
+    deliverOcrRoute();
+  } catch (err) {
+    console.error("[Kotoba] Screen capture error:", err);
+    restoreAfterCapture();
+    perfFlush("error");
+    notifyCaptureError(err instanceof Error ? err.message : String(err));
   }
 }
 
@@ -655,32 +1251,72 @@ function getDesktopStatus() {
 }
 
 function setupIPC(): void {
-  // Overlay → Main: region selected
-  ipcMain.on("region-selected", (event, croppedDataURL: string) => {
+  // Overlay → Main: first paint after arm
+  ipcMain.on("overlay-painted", (event, token: unknown) => {
     if (!fromOverlay(event)) return;
-    if (typeof croppedDataURL !== "string" || !croppedDataURL.startsWith("data:image/")) return;
-    overlayWindow?.destroy();
-    overlayWindow = null;
-    captureInProgress = false;
-    hiddenForCapture = false;
-    pendingOcrImage = croppedDataURL;
-    deliverPendingOcrImage();
+    if (typeof token !== "string" || !armedCapture || armedCapture.token !== token) return;
+    perfMark("overlay_painted");
   });
 
-  // Overlay → Main: cancelled
-  ipcMain.on("overlay-cancel", (event) => {
+  // Overlay → Main: region selected (DIP coordinates relative to overlay window)
+  ipcMain.on("region-selected", (event, payload: RawOverlayRegionPayload) => {
     if (!fromOverlay(event)) return;
-    overlayWindow?.destroy();
-    overlayWindow = null;
+    void handleRegionSelected(payload);
+  });
+
+  // Overlay → Main: cancelled (hide, never destroy, so the window stays warm)
+  ipcMain.on("overlay-cancel", (event, token?: unknown) => {
+    if (!fromOverlay(event)) return;
+    if (!armedCapture) return;
+    if (typeof token === "string" && token !== armedCapture.token) return;
+    armedCapture = null;
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      overlayWindow.hide();
+      scheduleOverlayIdleReclaim();
+    }
     restoreAfterCapture();
+    perfFlush("cancel");
   });
 
-  // Renderer → Main: take the captured image (one-shot)
-  ipcMain.handle("consume-pending-ocr-image", (event) => {
+  // Renderer → Main: read current OCR job snapshot (never includes image bytes)
+  ipcMain.handle("get-current-ocr-job", (event) => {
     if (!fromApp(event)) return null;
-    const img = pendingOcrImage;
-    pendingOcrImage = null;
-    return img;
+    return ocrJobManager.getCurrentSnapshot();
+  });
+
+  // Renderer → Main: cancel currently running OCR job
+  ipcMain.handle("cancel-ocr-job", (event) => {
+    if (!fromApp(event)) return null;
+    return ocrJobManager.cancelCurrentJob();
+  });
+
+  // Renderer → Main: explicitly release retained crop bytes
+  ipcMain.handle("clear-retained-ocr-crop", (event) => {
+    if (!fromApp(event)) return;
+    ocrJobManager.clearRetainedCrop();
+  });
+
+  // Renderer → Main: 1-click re-read the retained crop using Gemini AI Vision
+  ipcMain.handle("reread-ocr-job", (event) => {
+    if (!fromApp(event)) return null;
+    return ocrJobManager.rereadWithGemini();
+  });
+
+  // Renderer → Main: Windows WinRT OCR availability & installed language packs
+  ipcMain.handle("get-windows-ocr-status", async (event) => {
+    if (!fromApp(event)) return null;
+    return winOcrWorker.getLanguageStatus(true);
+  });
+
+  // Renderer → Main: allowlisted OCR render perf marks
+  ipcMain.on("ocr-perf-event", (event, markName: unknown) => {
+    if (!fromApp(event)) return;
+    if (markName === "renderer_attached") {
+      perfMark("renderer_attached");
+    } else if (markName === "result_shown") {
+      perfMark("result_shown");
+      perfFlush("capture");
+    }
   });
 
   ipcMain.handle("copy-to-clipboard", (event, text: string) => {
@@ -689,7 +1325,10 @@ function setupIPC(): void {
     return true;
   });
 
-  ipcMain.handle("get-settings", () => loadSettings());
+  ipcMain.handle("get-settings", (event) => {
+    if (!fromApp(event)) return null;
+    return loadSettings();
+  });
 
   ipcMain.handle("save-settings", (event, settings: Partial<AppSettings>) => {
     if (!fromApp(event) || !settings || typeof settings !== "object") return false;
@@ -697,6 +1336,16 @@ function setupIPC(): void {
     if (typeof settings.shortcut === "string") clean.shortcut = settings.shortcut;
     if (typeof settings.startWithWindows === "boolean") clean.startWithWindows = settings.startWithWindows;
     if (typeof settings.minimizeToTray === "boolean") clean.minimizeToTray = settings.minimizeToTray;
+    if (
+      settings.ocrEngine === "auto" ||
+      settings.ocrEngine === "windows" ||
+      settings.ocrEngine === "gemini"
+    ) {
+      clean.ocrEngine = settings.ocrEngine;
+    }
+    if (settings.defaultLanguage === "Japanese" || settings.defaultLanguage === "English") {
+      clean.defaultLanguage = settings.defaultLanguage;
+    }
     saveSettings(clean);
     if (clean.shortcut) registerShortcut();
     if (typeof clean.startWithWindows === "boolean") {
@@ -846,6 +1495,23 @@ if (gotLock) {
     }
 
     app.on("activate", () => showMainWindow());
+
+    // Pre-warm hidden overlay ~2s after startup finishes (never blocks boot).
+    if (!IS_SMOKE_TEST && !isQuitting) {
+      overlayPrewarmTimer = setTimeout(() => {
+        overlayPrewarmTimer = null;
+        if (isQuitting || overlayWindow) return;
+        void ensureOverlayWindow()
+          .then(() => {
+            if (!captureInProgress && !armedCapture) {
+              scheduleOverlayIdleReclaim();
+            }
+          })
+          .catch((err) => {
+            console.warn("[Kotoba] Overlay pre-warm failed:", err);
+          });
+      }, OVERLAY_PREWARM_DELAY_MS);
+    }
   });
 
   app.on("window-all-closed", () => {
@@ -855,6 +1521,13 @@ if (gotLock) {
 
   app.on("before-quit", () => {
     isQuitting = true;
+    if (overlayPrewarmTimer) {
+      clearTimeout(overlayPrewarmTimer);
+      overlayPrewarmTimer = null;
+    }
+    destroyOverlayWindow();
+    ocrJobManager.dispose();
+    winOcrWorker.dispose();
     try {
       session.defaultSession.flushStorageData(); // make sure localStorage is on disk
     } catch {

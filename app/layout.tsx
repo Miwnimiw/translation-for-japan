@@ -4,8 +4,10 @@ import "./globals.css";
 import Sidebar from "@/components/Sidebar";
 import ElectronNavigator from "@/components/ElectronNavigator";
 import SettingsPopover from "@/components/SettingsPopover";
+import { MotionProvider } from "@/components/MotionProvider";
 import { PersonalizationProvider } from "@/components/PersonalizationProvider";
 import GlobalWallpaperLayer from "@/components/GlobalWallpaperLayer";
+import PageTransition from "@/components/PageTransition";
 
 const inter = Inter({ subsets: ["latin"], variable: "--font-inter" });
 const notoSansJP = Noto_Sans_JP({
@@ -63,6 +65,15 @@ const themeBootstrapScript = `
         }
       }
     }
+
+    var rawM = window.localStorage.getItem('kotoba.motion.v1');
+    var m = rawM ? JSON.parse(rawM) : null;
+    var animOn = !(m && m.animationsEnabled === false);
+    var redOn = !animOn || (m && m.reduceMotion === true);
+    root.dataset.motion = animOn ? 'on' : 'off';
+    root.dataset.reducedMotion = redOn ? 'on' : 'off';
+    if (m && typeof m.speed === 'string') root.dataset.motionSpeed = m.speed;
+    if (m && typeof m.intensity === 'string') root.dataset.motionIntensity = m.intensity;
   } catch (e) {}
 })();
 `;
@@ -74,15 +85,19 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <script dangerouslySetInnerHTML={{ __html: themeBootstrapScript }} />
       </head>
       <body className={`${inter.variable} ${notoSansJP.variable} ${notoSerifJP.variable} font-sans antialiased`}>
-        <PersonalizationProvider>
-          <GlobalWallpaperLayer />
-          <div className="relative z-10 flex min-h-screen">
-            <Sidebar />
-            <ElectronNavigator />
-            <SettingsPopover />
-            <main className="flex-1 min-w-0 md:ml-64 pb-20 md:pb-0">{children}</main>
-          </div>
-        </PersonalizationProvider>
+        <MotionProvider>
+          <PersonalizationProvider>
+            <GlobalWallpaperLayer />
+            <div className="relative z-10 flex min-h-screen">
+              <Sidebar />
+              <ElectronNavigator />
+              <SettingsPopover />
+              <main className="flex-1 min-w-0 md:ml-64 pb-20 md:pb-0">
+                <PageTransition>{children}</PageTransition>
+              </main>
+            </div>
+          </PersonalizationProvider>
+        </MotionProvider>
       </body>
     </html>
   );

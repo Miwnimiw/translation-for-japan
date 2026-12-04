@@ -55,26 +55,26 @@ export default function PersonalizationPanel() {
           role="tab"
           aria-selected={activeTab === "background"}
           onClick={() => setActiveTab("background")}
-          className={`focus-ring inline-flex items-center justify-center gap-1.5 text-xs font-medium py-2.5 border-b-2 transition-colors ${
+          className={`kotoba-btn focus-ring inline-flex items-center justify-center gap-1.5 text-xs font-medium py-2.5 border-b-2 ${
             activeTab === "background"
               ? "border-ai-600 text-ai-700 dark:text-ai-100 bg-ai-50/60 dark:bg-ai-700/20"
               : "border-transparent text-ink-soft dark:text-ink-dark/60 hover:text-ink dark:hover:text-ink-dark"
           }`}
         >
-          <ImageIcon size={14} /> Background
+          <ImageIcon size={14} className="kotoba-icon-lift" /> Background
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={activeTab === "colors"}
           onClick={() => setActiveTab("colors")}
-          className={`focus-ring inline-flex items-center justify-center gap-1.5 text-xs font-medium py-2.5 border-b-2 transition-colors ${
+          className={`kotoba-btn focus-ring inline-flex items-center justify-center gap-1.5 text-xs font-medium py-2.5 border-b-2 ${
             activeTab === "colors"
               ? "border-ai-600 text-ai-700 dark:text-ai-100 bg-ai-50/60 dark:bg-ai-700/20"
               : "border-transparent text-ink-soft dark:text-ink-dark/60 hover:text-ink dark:hover:text-ink-dark"
           }`}
         >
-          <Palette size={14} /> Colors
+          <Palette size={14} className="kotoba-icon-lift" /> Colors
         </button>
       </div>
 
@@ -98,13 +98,13 @@ export default function PersonalizationPanel() {
                 setResetDone(false);
                 setConfirmReset(true);
               }}
-              className="focus-ring shrink-0 inline-flex items-center gap-1 text-xs text-ink-soft dark:text-ink-dark/70 hover:text-vermilion border border-line dark:border-line-dark hover:border-vermilion/40 rounded px-2.5 py-1 transition-colors"
+              className="kotoba-btn focus-ring shrink-0 inline-flex items-center gap-1 text-xs text-ink-soft dark:text-ink-dark/70 hover:text-vermilion border border-line dark:border-line-dark hover:border-vermilion/40 rounded px-2.5 py-1"
             >
-              <RotateCcw size={12} /> Reset Personalization
+              <RotateCcw size={12} className="kotoba-icon-reset" /> Reset Personalization
             </button>
           </div>
         ) : (
-          <div className="flex items-center gap-2 rounded bg-vermilion/10 px-3 py-2">
+          <div className="kotoba-reveal flex items-center gap-2 rounded bg-vermilion/10 px-3 py-2">
             <AlertTriangle size={14} className="text-vermilion shrink-0" />
             <span className="text-xs text-ink dark:text-ink-dark flex-1">
               ยืนยันรีเซ็ตพื้นหลังและสีทั้งหมด? (คำศัพท์, Flashcards และ API Key จะยังอยู่ครบ)
@@ -113,7 +113,7 @@ export default function PersonalizationPanel() {
               type="button"
               disabled={resetting}
               onClick={() => void handleConfirmReset()}
-              className="focus-ring text-xs font-medium bg-vermilion text-white rounded px-2.5 py-1 hover:opacity-90 disabled:opacity-50"
+              className="kotoba-btn focus-ring text-xs font-medium bg-vermilion text-white rounded px-2.5 py-1 hover:opacity-90 disabled:opacity-50"
             >
               Confirm
             </button>
@@ -121,7 +121,7 @@ export default function PersonalizationPanel() {
               type="button"
               disabled={resetting}
               onClick={() => setConfirmReset(false)}
-              className="focus-ring text-xs text-ink-soft dark:text-ink-dark/60 rounded px-2 py-1"
+              className="kotoba-btn focus-ring text-xs text-ink-soft dark:text-ink-dark/60 rounded px-2 py-1"
             >
               Cancel
             </button>

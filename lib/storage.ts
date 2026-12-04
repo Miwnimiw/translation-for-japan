@@ -8,16 +8,60 @@ import {
   VocabularyEntry,
 } from "./types";
 import { TranslationData } from "./schemas";
+import {
+  CachedTranslationValue,
+  TRANSLATION_CACHE_MAX_ENTRIES,
+  TRANSLATION_CACHE_MAX_TEXT_LENGTH,
+  TRANSLATION_CACHE_PROMPT_VERSION,
+  TranslationCacheEntry,
+  TranslationCacheKeyParams,
+  buildTranslationCacheKey,
+  isValidTranslationCacheEntry,
+  lruInsert,
+  lruTouch,
+  normalizeLookupText,
+  normalizeTranslationCacheParams,
+} from "./translation-cache";
+
+export {
+  TRANSLATION_CACHE_MAX_ENTRIES,
+  TRANSLATION_CACHE_MAX_TEXT_LENGTH,
+  TRANSLATION_CACHE_PROMPT_VERSION,
+  buildTranslationCacheKey,
+  isValidTranslationCacheEntry,
+  lruInsert,
+  lruTouch,
+  normalizeLookupText,
+};
+export type {
+  CachedTranslationValue,
+  TranslationCacheEntry,
+  TranslationCacheKeyParams,
+};
 
 export type StoredVocabularyEntry = VocabularyEntry & {
   kanjiBreakdown?: KanjiBreakdown[];
 };
+
+export interface SaveSavedTextResult {
+  status: "created" | "updated";
+  entry: SavedTextEntry;
+}
+
+export interface AddFlashcardOptions {
+  allowDuplicate?: boolean;
+}
+
+export type AddFlashcardResult =
+  | { duplicate: false; entry: FlashcardEntry }
+  | { duplicate: true; entry: FlashcardEntry };
 
 const KEYS = {
   vocabulary: "kotoba.vocabulary.v1",
   savedText: "kotoba.savedText.v1",
   flashcards: "kotoba.flashcards.v1",
   settings: "kotoba.settings.v1",
+  translationCache: "kotoba.translationCache.v1",
 } as const;
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -51,16 +95,6 @@ function write<T>(key: string, value: T) {
 }
 
 // ---------- Normalization & Local-First Lookup ----------
-
-export function normalizeLookupText(text: string): string {
-  if (!text) return "";
-  return text
-    .normalize("NFKC")
-    .replace(/\r\n?/g, "\n")
-    .replace(/[ \t]+/g, " ")
-    .replace(/ *\n */g, "\n")
-    .trim();
-}
 
 export function hasCompleteDeepAnalysis(
   result: TranslationResult | null | undefined
@@ -112,15 +146,149 @@ export function findLocalTranslation(
       isLanguageCompatible(t.sourceLanguage, sourceLanguage)
   );
 
-  if (!entry) return null;
+  if (entry) {
+    return {
+      originalText: entry.originalText,
+      reading: entry.reading ?? entry.result?.reading ?? null,
+      translatedText: entry.translatedSummary,
+      sourceLanguage: entry.sourceLanguage,
+      targetLanguage: "Thai",
+    };
+  }
 
-  return {
-    originalText: entry.originalText,
-    reading: entry.reading ?? entry.result?.reading ?? null,
-    translatedText: entry.translatedSummary,
-    sourceLanguage: entry.sourceLanguage,
-    targetLanguage: "Thai",
+  const candidateLanguages: Array<SourceLanguage | "auto"> =
+    sourceLanguage === "Japanese" || sourceLanguage === "English"
+      ? [sourceLanguage]
+      : ["auto", "Japanese", "English"];
+
+  for (const candidateLang of candidateLanguages) {
+    const hit = getCachedTranslation({
+      text,
+      sourceLanguage: candidateLang,
+      targetLanguage: "Thai",
+      task: "translation",
+      context: [],
+    });
+    if (hit) {
+      return hit.translation;
+    }
+  }
+
+  return null;
+}
+
+// ---------- Persistent Local Translation Cache ----------
+
+function readTranslationCacheEntries(): TranslationCacheEntry[] {
+  if (!isBrowser()) return [];
+  try {
+    const raw = window.localStorage.getItem(KEYS.translationCache);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    // Silently drop legacy-shape or invalid entries without throwing.
+    return parsed.filter(isValidTranslationCacheEntry);
+  } catch {
+    return [];
+  }
+}
+
+function writeTranslationCacheEntries(entries: readonly TranslationCacheEntry[]): void {
+  if (!isBrowser()) return;
+  try {
+    window.localStorage.setItem(KEYS.translationCache, JSON.stringify(entries));
+  } catch {
+    // On QuotaExceededError or similar write failure, shrink cache by half and retry once.
+    try {
+      const keepCount = entries.length > 1 ? Math.floor(entries.length / 2) : 0;
+      const shrunk = keepCount > 0 ? entries.slice(entries.length - keepCount) : [];
+      window.localStorage.setItem(KEYS.translationCache, JSON.stringify(shrunk));
+    } catch {
+      // Cache is an optimization only — never throw to the caller.
+    }
+  }
+}
+
+export function getCachedTranslation(
+  params: TranslationCacheKeyParams
+): TranslationCacheEntry | null {
+  if (!isBrowser()) return null;
+  const normalizedText = normalizeLookupText(params.text);
+  if (!normalizedText) return null;
+
+  const key = buildTranslationCacheKey(params);
+  const current = readTranslationCacheEntries();
+  const { entries, hit } = lruTouch(current, key, Date.now());
+  if (!hit) return null;
+
+  writeTranslationCacheEntries(entries);
+  return hit;
+}
+
+export function setCachedTranslation(
+  params: TranslationCacheKeyParams,
+  translation: CachedTranslationValue
+): TranslationCacheEntry | null {
+  if (!isBrowser()) return null;
+  if (typeof params.text !== "string" || params.text.length > TRANSLATION_CACHE_MAX_TEXT_LENGTH) {
+    return null;
+  }
+  const normalized = normalizeTranslationCacheParams(params);
+  if (!normalized.normalizedText) return null;
+  if (!translation || typeof translation.translatedText !== "string" || !translation.translatedText.trim()) {
+    return null;
+  }
+
+  const now = Date.now();
+  const key = buildTranslationCacheKey(params);
+  const entry: TranslationCacheEntry = {
+    key,
+    text: params.text,
+    translation,
+    sourceLanguage: normalized.sourceLanguage,
+    targetLanguage: normalized.targetLanguage,
+    task: normalized.task,
+    context: normalized.context,
+    model: normalized.model,
+    promptVersion: normalized.promptVersion,
+    createdAt: now,
+    lastUsedAt: now,
   };
+
+  const current = readTranslationCacheEntries();
+  const next = lruInsert(current, entry, TRANSLATION_CACHE_MAX_ENTRIES);
+  writeTranslationCacheEntries(next);
+  return entry;
+}
+
+export function getCachedTranslations(): TranslationCacheEntry[] {
+  return readTranslationCacheEntries();
+}
+
+/**
+ * Backward-compatible thin wrapper for existing UI callers (app/ocr/page.tsx, app/translation/page.tsx).
+ * Delegates directly to setCachedTranslation using the new key format.
+ */
+export function saveCachedTranslation(data: TranslationData): void {
+  setCachedTranslation(
+    {
+      text: data.originalText,
+      sourceLanguage: data.sourceLanguage,
+      targetLanguage: data.targetLanguage,
+      task: "translation",
+      context: [],
+    },
+    data
+  );
+}
+
+export function clearTranslationCache(): void {
+  if (!isBrowser()) return;
+  try {
+    window.localStorage.removeItem(KEYS.translationCache);
+  } catch {
+    // Never throw on cache clear failure.
+  }
 }
 
 export function findLocalDeepAnalysis(
@@ -257,9 +425,89 @@ export function getSavedTexts(): SavedTextEntry[] {
   return read<SavedTextEntry[]>(KEYS.savedText, []);
 }
 
-export function saveSavedText(entry: SavedTextEntry) {
+function mergeTranslationResultFillEmptyOnly(
+  existing: TranslationResult,
+  incoming: TranslationResult | null | undefined
+): TranslationResult {
+  if (!incoming) return existing;
+  // Never overwrite an already-complete deep analysis.
+  if (hasCompleteDeepAnalysis(existing)) {
+    return existing;
+  }
+  const base: TranslationResult = existing;
+  // If incoming provides a complete deep analysis while existing did not, fill it in
+  // while preserving any non-empty existing reading/word fields.
+  if (hasCompleteDeepAnalysis(incoming)) {
+    return {
+      ...incoming,
+      word: base.word?.trim() ? base.word : incoming.word,
+      reading: base.reading?.trim() ? base.reading : incoming.reading,
+    };
+  }
+  const inc: TranslationResult = incoming;
+  return {
+    ...base,
+    word: base.word?.trim() ? base.word : inc.word,
+    reading: base.reading?.trim() ? base.reading : inc.reading,
+    partOfSpeech: base.partOfSpeech?.trim()
+      ? base.partOfSpeech
+      : inc.partOfSpeech ?? base.partOfSpeech,
+    meaning:
+      Array.isArray(base.meaning) && base.meaning.some((m) => m.trim().length > 0)
+        ? base.meaning
+        : inc.meaning,
+    explanation: base.explanation?.trim() ? base.explanation : inc.explanation,
+    usageNote: base.usageNote?.trim()
+      ? base.usageNote
+      : inc.usageNote ?? base.usageNote,
+    kanjiBreakdown:
+      base.kanjiBreakdown && base.kanjiBreakdown.length > 0
+        ? base.kanjiBreakdown
+        : inc.kanjiBreakdown,
+    relatedWords:
+      base.relatedWords && base.relatedWords.length > 0
+        ? base.relatedWords
+        : inc.relatedWords,
+    examples:
+      base.examples && base.examples.length > 0 ? base.examples : inc.examples,
+    grammarPoints:
+      base.grammarPoints && base.grammarPoints.length > 0
+        ? base.grammarPoints
+        : inc.grammarPoints,
+  };
+}
+
+export function saveSavedText(entry: SavedTextEntry): SaveSavedTextResult {
   const all = getSavedTexts();
+  const normalizedTarget = normalizeLookupText(entry.originalText);
+  const existingIndex = all.findIndex(
+    (t) =>
+      normalizeLookupText(t.originalText) === normalizedTarget &&
+      t.sourceLanguage === entry.sourceLanguage
+  );
+
+  if (existingIndex >= 0) {
+    const existing = all[existingIndex];
+    const merged: SavedTextEntry = {
+      ...existing,
+      id: existing.id,
+      originalText: existing.originalText,
+      sourceLanguage: existing.sourceLanguage,
+      createdAt: existing.createdAt,
+      updatedAt: new Date().toISOString(),
+      reading: existing.reading?.trim() ? existing.reading : entry.reading ?? existing.reading,
+      translatedSummary: existing.translatedSummary?.trim()
+        ? existing.translatedSummary
+        : entry.translatedSummary,
+      result: mergeTranslationResultFillEmptyOnly(existing.result, entry.result),
+    };
+    const next = all.map((t, idx) => (idx === existingIndex ? merged : t));
+    write(KEYS.savedText, next);
+    return { status: "updated", entry: merged };
+  }
+
   write(KEYS.savedText, [entry, ...all]);
+  return { status: "created", entry };
 }
 
 export function deleteSavedText(id: string) {
@@ -282,9 +530,38 @@ export function getFlashcards(): FlashcardEntry[] {
   return read<FlashcardEntry[]>(KEYS.flashcards, []);
 }
 
-export function addFlashcard(entry: FlashcardEntry) {
+function isFlashcardReadingDuplicate(
+  existingReading: string | null | undefined,
+  incomingReading: string | null | undefined
+): boolean {
+  const normExisting = normalizeLookupText(existingReading ?? "");
+  const normIncoming = normalizeLookupText(incomingReading ?? "");
+  // If either reading is empty/null, treat as duplicate (UI can override via allowDuplicate).
+  if (!normExisting || !normIncoming) return true;
+  // When both readings are present, allow distinct homograph readings (e.g. 今日: きょう vs こんにち).
+  return normExisting === normIncoming;
+}
+
+export function addFlashcard(
+  entry: FlashcardEntry,
+  options?: AddFlashcardOptions
+): AddFlashcardResult {
   const all = getFlashcards();
+  if (!options?.allowDuplicate) {
+    const normalizedWord = normalizeLookupText(entry.word);
+    const existing = all.find(
+      (c) =>
+        c.language === entry.language &&
+        normalizeLookupText(c.word) === normalizedWord &&
+        isFlashcardReadingDuplicate(c.reading, entry.reading)
+    );
+    if (existing) {
+      return { duplicate: true, entry: existing };
+    }
+  }
+
   write(KEYS.flashcards, [entry, ...all]);
+  return { duplicate: false, entry };
 }
 
 export function deleteFlashcard(id: string) {
@@ -318,5 +595,6 @@ export function clearAllData() {
   window.localStorage.removeItem(KEYS.vocabulary);
   window.localStorage.removeItem(KEYS.savedText);
   window.localStorage.removeItem(KEYS.flashcards);
+  window.localStorage.removeItem(KEYS.translationCache);
   // settings are intentionally preserved
 }

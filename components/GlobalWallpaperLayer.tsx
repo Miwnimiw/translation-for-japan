@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { usePersonalization } from "@/hooks/usePersonalization";
+import { useMotionPreferences } from "@/hooks/useMotionPreferences";
 import { getBackgroundCssFit } from "@/lib/personalization";
 
 interface WallpaperSlot {
@@ -21,12 +22,15 @@ interface WallpaperSlot {
  */
 export default function GlobalWallpaperLayer() {
   const { personalization, activeWallpaper, resolvedTheme } = usePersonalization();
+  const { shouldAnimate, shouldCrossfadeWallpaper } = useMotionPreferences();
   const [slotA, setSlotA] = useState<WallpaperSlot | null>(null);
   const [slotB, setSlotB] = useState<WallpaperSlot | null>(null);
   const [activeSlot, setActiveSlot] = useState<"A" | "B">("A");
   const activeSlotRef = useRef<"A" | "B">("A");
   const hasSlotMountedRef = useRef(false);
   const currentShownUrlRef = useRef<string | null>(null);
+  const crossfadeRef = useRef(shouldCrossfadeWallpaper);
+  crossfadeRef.current = shouldCrossfadeWallpaper;
 
   useEffect(() => {
     if (!activeWallpaper) {
@@ -42,6 +46,7 @@ export default function GlobalWallpaperLayer() {
     }
 
     let cancelled = false;
+    let rafId: number | null = null;
     const img = new Image();
     img.src = activeWallpaper.url;
 
@@ -49,24 +54,28 @@ export default function GlobalWallpaperLayer() {
       if (cancelled) return;
       currentShownUrlRef.current = activeWallpaper.url;
 
-      if (!hasSlotMountedRef.current) {
+      // When Animations are OFF or Reduced Motion is ON: immediate swap with zero crossfade.
+      if (!crossfadeRef.current || !hasSlotMountedRef.current) {
         hasSlotMountedRef.current = true;
         activeSlotRef.current = "A";
         setSlotA(activeWallpaper);
+        setSlotB(null);
         setActiveSlot("A");
         return;
       }
 
       if (activeSlotRef.current === "A") {
         setSlotB(activeWallpaper);
-        requestAnimationFrame(() => {
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
           if (cancelled) return;
           activeSlotRef.current = "B";
           setActiveSlot("B");
         });
       } else {
         setSlotA(activeWallpaper);
-        requestAnimationFrame(() => {
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
           if (cancelled) return;
           activeSlotRef.current = "A";
           setActiveSlot("A");
@@ -83,6 +92,7 @@ export default function GlobalWallpaperLayer() {
 
     return () => {
       cancelled = true;
+      if (rafId !== null) cancelAnimationFrame(rafId);
     };
     // Intentionally track activeWallpaper only so slot swaps occur strictly on image change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -103,6 +113,13 @@ export default function GlobalWallpaperLayer() {
       ? Math.max(0, Math.min(0.8, personalization.overlayOpacity / 100))
       : 0;
 
+  const wallpaperTransition = shouldCrossfadeWallpaper
+    ? "opacity var(--motion-duration-wallpaper) var(--motion-ease-standard)"
+    : "none";
+  const colorTransition = shouldAnimate
+    ? "background-color var(--motion-duration-base) var(--motion-ease-standard)"
+    : "none";
+
   return (
     <div
       aria-hidden="true"
@@ -111,15 +128,17 @@ export default function GlobalWallpaperLayer() {
         backgroundColor: isSolidActive
           ? personalization.solidColor ?? baseBackdropColor
           : baseBackdropColor,
+        transition: colorTransition,
       }}
     >
       {isImageActive && slotA && (
         <div
-          className={`absolute inset-0 w-full h-full transition-opacity duration-700 ease-in-out will-change-[opacity] ${
+          className={`absolute inset-0 w-full h-full ${
             activeSlot === "A" ? "opacity-100" : "opacity-0"
           }`}
           style={{
             backgroundImage: `url("${slotA.url}")`,
+            transition: wallpaperTransition,
             ...fitStyle,
           }}
         />
@@ -127,11 +146,12 @@ export default function GlobalWallpaperLayer() {
 
       {isImageActive && slotB && (
         <div
-          className={`absolute inset-0 w-full h-full transition-opacity duration-700 ease-in-out will-change-[opacity] ${
+          className={`absolute inset-0 w-full h-full ${
             activeSlot === "B" ? "opacity-100" : "opacity-0"
           }`}
           style={{
             backgroundImage: `url("${slotB.url}")`,
+            transition: wallpaperTransition,
             ...fitStyle,
           }}
         />
@@ -139,9 +159,10 @@ export default function GlobalWallpaperLayer() {
 
       {isImageActive && overlayAlpha > 0 && (
         <div
-          className="absolute inset-0 w-full h-full transition-colors duration-200"
+          className="absolute inset-0 w-full h-full"
           style={{
             backgroundColor: `rgba(0, 0, 0, ${overlayAlpha})`,
+            transition: colorTransition,
           }}
         />
       )}

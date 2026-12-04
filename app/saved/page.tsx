@@ -29,6 +29,7 @@ export default function SavedTextPage() {
   const [editDraft, setEditDraft] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [justAddedId, setJustAddedId] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   // ── Deep Analysis State ──────────────────────────────────────────────────
   const [deepAnalysisResult, setDeepAnalysisResult] = useState<TranslationResult | null>(null);
@@ -36,6 +37,7 @@ export default function SavedTextPage() {
   const [deepAnalysisError, setDeepAnalysisError] = useState<string | null>(null);
   const [deepAnalysisSavedVocab, setDeepAnalysisSavedVocab] = useState(false);
   const [deepAnalysisSavedCard, setDeepAnalysisSavedCard] = useState(false);
+  const [deepAnalysisSuccessTick, setDeepAnalysisSuccessTick] = useState(0);
   const deepAnalysisRequestIdRef = useRef(0);
   const deepAnalysisAbortControllerRef = useRef<AbortController | null>(null);
   const isMountedRef = useRef(true);
@@ -99,9 +101,15 @@ export default function SavedTextPage() {
     setEditingId(null);
   }
 
-  async function handleCopy(text: string) {
+  async function handleCopy(text: string, key: string) {
     try {
       await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => {
+        if (isMountedRef.current) {
+          setCopiedKey((cur) => (cur === key ? null : cur));
+        }
+      }, 1500);
     } catch {
       // ignore
     }
@@ -152,6 +160,7 @@ export default function SavedTextPage() {
     setDeepAnalysisLoading(false);
     setDeepAnalysisSavedVocab(false);
     setDeepAnalysisSavedCard(false);
+    setDeepAnalysisSuccessTick(0);
   }, [openId, cancelActiveDeepAnalysis]);
 
   async function handleDeepAnalysis(entry: SavedTextEntry) {
@@ -179,6 +188,7 @@ export default function SavedTextPage() {
       setEntries(getSavedTexts());
       setDeepAnalysisLoading(false);
       setDeepAnalysisResult(localAnalysis);
+      setDeepAnalysisSuccessTick((t) => t + 1);
       return;
     }
 
@@ -234,6 +244,7 @@ export default function SavedTextPage() {
       });
       setEntries(getSavedTexts());
       setDeepAnalysisResult(result);
+      setDeepAnalysisSuccessTick((t) => t + 1);
     } catch (err) {
       if (
         isAbortError(err, controller) ||
@@ -320,8 +331,8 @@ export default function SavedTextPage() {
       </header>
 
       <div className="flex flex-col sm:flex-row gap-2 mb-5">
-        <div className="relative flex-1">
-          <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-soft dark:text-ink-dark/40" />
+        <div className="kotoba-search-field relative flex-1">
+          <Search size={15} className="kotoba-icon-search absolute left-3 top-1/2 -translate-y-1/2 text-ink-soft dark:text-ink-dark/40 pointer-events-none" />
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -334,7 +345,7 @@ export default function SavedTextPage() {
             <button
               key={l}
               onClick={() => setLangFilter(l)}
-              className={`focus-ring text-xs font-medium rounded-full px-3 py-2 border transition-colors ${
+              className={`kotoba-btn focus-ring text-xs font-medium rounded-full px-3 py-2 border ${
                 langFilter === l
                   ? "bg-ai-600 border-ai-600 text-white"
                   : "border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/60 hover:border-ai-300"
@@ -353,7 +364,7 @@ export default function SavedTextPage() {
       ) : (
         <ul className="space-y-2">
           {filtered.map((entry) => (
-            <li key={entry.id} className="border border-line dark:border-line-dark rounded-lg">
+            <li key={entry.id} className="kotoba-card border border-line dark:border-line-dark hover:border-ai-300/80 dark:hover:border-ai-500/70 rounded-lg">
               {editingId === entry.id ? (
                 <div className="p-4">
                   <textarea
@@ -365,20 +376,20 @@ export default function SavedTextPage() {
                   <div className="flex gap-2 mt-2">
                     <button
                       onClick={() => saveEdit(entry.id)}
-                      className="focus-ring text-xs font-medium bg-ai-600 text-white rounded px-3 py-1.5 hover:bg-ai-700"
+                      className="kotoba-btn focus-ring text-xs font-medium bg-ai-600 text-white rounded px-3 py-1.5 hover:bg-ai-700"
                     >
                       Save
                     </button>
                     <button
                       onClick={() => setEditingId(null)}
-                      className="focus-ring text-xs text-ink-soft dark:text-ink-dark/60 rounded px-3 py-1.5"
+                      className="kotoba-btn focus-ring text-xs text-ink-soft dark:text-ink-dark/60 rounded px-3 py-1.5"
                     >
                       Cancel
                     </button>
                   </div>
                 </div>
               ) : (
-                <div className="flex items-center gap-3 p-4">
+                <div className="group flex items-center gap-3 p-4">
                   <button
                     onClick={() => setOpenId(entry.id)}
                     className="focus-ring flex-1 min-w-0 text-left"
@@ -410,38 +421,46 @@ export default function SavedTextPage() {
                   </button>
                   <div className="flex items-center gap-1 shrink-0">
                     <button
-                      onClick={() => handleCopy(entry.originalText)}
+                      onClick={() => handleCopy(entry.originalText, entry.id)}
                       aria-label="Copy"
-                      className="focus-ring p-1.5 text-ink-soft hover:text-ai-600 dark:text-ink-dark/50 dark:hover:text-ai-300 rounded"
+                      className="kotoba-btn focus-ring p-1.5 text-ink-soft hover:text-ai-600 dark:text-ink-dark/50 dark:hover:text-ai-300 rounded"
                     >
-                      <Copy size={15} />
+                      {copiedKey === entry.id ? (
+                        <Check size={15} className="text-emerald-500 kotoba-icon-success-pop" />
+                      ) : (
+                        <Copy size={15} className="kotoba-icon-copy" />
+                      )}
                     </button>
                     <button
                       onClick={() => handleAddFlashcard(entry)}
                       aria-label="Add to Flashcards"
-                      className={`focus-ring p-1.5 rounded ${
+                      className={`kotoba-btn focus-ring p-1.5 rounded ${
                         justAddedId === entry.id
-                          ? "text-vermilion"
+                          ? "kotoba-feedback-pop text-vermilion"
                           : "text-ink-soft hover:text-vermilion dark:text-ink-dark/50"
                       }`}
                     >
-                      {justAddedId === entry.id ? <Check size={15} /> : <Layers size={15} />}
+                      {justAddedId === entry.id ? (
+                        <Check size={15} className="kotoba-icon-success-pop" />
+                      ) : (
+                        <Layers size={15} className="kotoba-icon-layers" />
+                      )}
                     </button>
                     <button
                       onClick={() => startEdit(entry)}
                       aria-label="Edit"
-                      className="focus-ring p-1.5 text-ink-soft hover:text-ai-600 dark:text-ink-dark/50 dark:hover:text-ai-300 rounded"
+                      className="kotoba-btn focus-ring p-1.5 text-ink-soft hover:text-ai-600 dark:text-ink-dark/50 dark:hover:text-ai-300 rounded"
                     >
-                      <Pencil size={15} />
+                      <Pencil size={15} className="kotoba-icon-edit" />
                     </button>
                     <button
                       onClick={() => setConfirmDeleteId(entry.id)}
                       aria-label="Delete"
-                      className="focus-ring p-1.5 text-ink-soft hover:text-vermilion dark:text-ink-dark/50 rounded"
+                      className="kotoba-btn focus-ring p-1.5 text-ink-soft hover:text-vermilion dark:text-ink-dark/50 rounded"
                     >
-                      <Trash2 size={15} />
+                      <Trash2 size={15} className="kotoba-icon-trash" />
                     </button>
-                    <ChevronRight size={16} className="text-ink-soft/40 dark:text-ink-dark/30" />
+                    <ChevronRight size={16} className="kotoba-arrow-nudge text-ink-soft/40 dark:text-ink-dark/30" />
                   </div>
                 </div>
               )}
@@ -452,11 +471,11 @@ export default function SavedTextPage() {
 
       {openEntry && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 dark:bg-black/60 p-4"
+          className="kotoba-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-ink/40 dark:bg-black/60 p-4"
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-xl max-h-[90vh] overflow-y-auto bg-paper dark:bg-paper-dark rounded-lg shadow-xl">
+          <div className="kotoba-modal-panel w-full max-w-xl max-h-[90vh] overflow-y-auto bg-paper dark:bg-paper-dark rounded-lg shadow-xl">
             {/* Modal Header */}
             <div className="flex items-center justify-between px-4 py-2 sticky top-0 bg-paper dark:bg-paper-dark border-b border-line dark:border-line-dark">
               <span className="text-xs font-medium text-ink-soft dark:text-ink-dark/60 uppercase tracking-wide">
@@ -465,9 +484,9 @@ export default function SavedTextPage() {
               <button
                 onClick={() => setOpenId(null)}
                 aria-label="ปิด"
-                className="focus-ring p-1.5 text-ink-soft hover:text-ink dark:text-ink-dark/60 rounded"
+                className="kotoba-btn focus-ring p-1.5 text-ink-soft hover:text-ink dark:text-ink-dark/60 rounded"
               >
-                <X size={18} />
+                <X size={18} className="kotoba-icon-close" />
               </button>
             </div>
 
@@ -477,12 +496,16 @@ export default function SavedTextPage() {
                 <div className="flex items-center justify-between mb-1.5">
                   <p className="text-xs text-ink-soft dark:text-ink-dark/50">ข้อความต้นฉบับ:</p>
                   <button
-                    onClick={() => handleCopy(openEntry.originalText)}
+                    onClick={() => handleCopy(openEntry.originalText, "modal")}
                     aria-label="Copy"
-                    className="focus-ring inline-flex items-center gap-1 text-xs text-ink-soft dark:text-ink-dark/60 hover:text-ai-600 dark:hover:text-ai-300 rounded px-2 py-0.5"
+                    className="kotoba-btn focus-ring inline-flex items-center gap-1 text-xs text-ink-soft dark:text-ink-dark/60 hover:text-ai-600 dark:hover:text-ai-300 rounded px-2 py-0.5"
                   >
-                    <Copy size={13} />
-                    Copy
+                    {copiedKey === "modal" ? (
+                      <Check size={13} className="text-emerald-500 kotoba-icon-success-pop" />
+                    ) : (
+                      <Copy size={13} className="kotoba-icon-copy" />
+                    )}
+                    {copiedKey === "modal" ? "Copied" : "Copy"}
                   </button>
                 </div>
                 <div className="flex flex-wrap items-baseline gap-x-2.5">
@@ -517,24 +540,29 @@ export default function SavedTextPage() {
               {!deepAnalysisResult && !openEntryHasCompleteAnalysis && !deepAnalysisLoading && (
                 <button
                   onClick={() => handleDeepAnalysis(openEntry)}
-                  className="focus-ring w-full inline-flex items-center justify-center gap-2 text-sm font-medium rounded-lg bg-ai-600 text-white px-4 py-2.5 hover:bg-ai-700 transition-colors"
+                  className="kotoba-btn focus-ring w-full inline-flex items-center justify-center gap-2 text-sm font-medium rounded-lg bg-ai-600 text-white px-4 py-2.5 hover:bg-ai-700"
                 >
-                  <Sparkles size={16} />
+                  <Sparkles size={16} className="kotoba-icon-sparkle" />
                   วิเคราะห์คำศัพท์และไวยากรณ์เชิงลึก
                 </button>
               )}
 
               {/* Loading */}
               {deepAnalysisLoading && (
-                <div className="flex items-center justify-center gap-2 py-6 text-sm text-ink-soft dark:text-ink-dark/60">
-                  <Loader2 size={16} className="animate-spin text-ai-600" />
-                  กำลังวิเคราะห์ด้วย AI...
+                <div className="kotoba-reveal rounded-lg border border-ai-200/70 dark:border-ai-700/60 bg-ai-50/40 dark:bg-ai-700/10 p-4 space-y-2.5">
+                  <div className="flex items-center justify-center gap-2 text-sm text-ink-soft dark:text-ink-dark/70">
+                    <Loader2 size={16} className="animate-spin text-ai-600 dark:text-ai-300" />
+                    กำลังวิเคราะห์ด้วย AI...
+                  </div>
+                  <div className="h-1 w-full rounded-full bg-ai-200/60 dark:bg-ai-700/40 overflow-hidden">
+                    <div className="kotoba-progress-indeterminate h-full w-1/2 rounded-full bg-ai-600 dark:bg-ai-300" />
+                  </div>
                 </div>
               )}
 
               {/* Error */}
               {deepAnalysisError && (
-                <div className="text-sm text-vermilion bg-vermilion/10 border border-vermilion/20 rounded-lg p-4">
+                <div className="kotoba-reveal text-sm text-vermilion bg-vermilion/10 border border-vermilion/20 rounded-lg p-4">
                   <p className="font-medium">เกิดข้อผิดพลาด</p>
                   <p className="mt-0.5">{deepAnalysisError}</p>
                   <button
@@ -548,19 +576,27 @@ export default function SavedTextPage() {
 
               {/* Deep Analysis Result */}
               {deepAnalysisResult && (
-                <div>
+                <div className="kotoba-reveal">
                   <div className="flex items-center justify-between mb-2">
-                    <h3 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50">
+                    <h3 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50 flex items-center gap-1.5">
+                      {deepAnalysisSuccessTick > 0 && (
+                        <Sparkles
+                          key={`saved-sparkle-${deepAnalysisSuccessTick}`}
+                          size={12}
+                          className="kotoba-sparkle-success text-ai-600 dark:text-ai-300"
+                        />
+                      )}
                       การวิเคราะห์คำศัพท์และไวยากรณ์
                     </h3>
                     <button
                       onClick={() => {
                         setDeepAnalysisResult(null);
                         setDeepAnalysisError(null);
+                        setDeepAnalysisSuccessTick(0);
                       }}
-                      className="focus-ring text-xs text-ink-soft dark:text-ink-dark/40 hover:text-ai-600 flex items-center gap-1"
+                      className="kotoba-btn focus-ring text-xs text-ink-soft dark:text-ink-dark/40 hover:text-ai-600 rounded px-1.5 py-0.5 flex items-center gap-1"
                     >
-                      <Sparkles size={12} /> วิเคราะห์ใหม่
+                      <Sparkles size={12} className="kotoba-icon-sparkle" /> วิเคราะห์ใหม่
                     </button>
                   </div>
                   <ResultCard
@@ -595,11 +631,11 @@ export default function SavedTextPage() {
 
       {confirmDeleteId && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 dark:bg-black/60 px-4"
+          className="kotoba-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-ink/40 dark:bg-black/60 px-4"
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-sm bg-paper dark:bg-paper-dark border border-line dark:border-line-dark rounded-lg shadow-xl p-5">
+          <div className="kotoba-modal-panel w-full max-w-sm bg-paper dark:bg-paper-dark border border-line dark:border-line-dark rounded-lg shadow-xl p-5">
             <h3 className="font-display text-lg text-ink dark:text-ink-dark">ลบรายการนี้?</h3>
             <p className="text-sm text-ink-soft dark:text-ink-dark/60 mt-1">
               การลบไม่สามารถย้อนกลับได้
@@ -607,13 +643,13 @@ export default function SavedTextPage() {
             <div className="mt-4 flex gap-2">
               <button
                 onClick={() => handleDelete(confirmDeleteId)}
-                className="focus-ring flex-1 rounded bg-vermilion text-white text-sm font-medium py-2 hover:opacity-90"
+                className="kotoba-btn focus-ring flex-1 rounded bg-vermilion text-white text-sm font-medium py-2 hover:opacity-90"
               >
                 Delete
               </button>
               <button
                 onClick={() => setConfirmDeleteId(null)}
-                className="focus-ring flex-1 rounded border border-line dark:border-line-dark text-sm text-ink dark:text-ink-dark py-2 hover:bg-ink/5 dark:hover:bg-white/5"
+                className="kotoba-btn focus-ring flex-1 rounded border border-line dark:border-line-dark text-sm text-ink dark:text-ink-dark py-2 hover:bg-ink/5 dark:hover:bg-white/5"
               >
                 Cancel
               </button>

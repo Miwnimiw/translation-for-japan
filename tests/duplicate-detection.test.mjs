@@ -1496,3 +1496,195 @@ test("Stage 4 clearOcrCache isolation: deletes only ocr-cache.json and leaves si
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("Stage 6 E2E OcrJobManager + PersistentOcrCache: cache hit, failed reread preserves old entry, successful reread overwrites", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kotoba-ocr-e2e-"));
+  const cacheFile = path.join(tmpDir, "ocr-cache.json");
+  let mode = "initial";
+  const snapshots = [];
+
+  try {
+    const diskCache = ocrCacheMod.createPersistentOcrCache({ filePath: cacheFile });
+    const mgr = ocrJobMod.createOcrJobManager({
+      dispatch: async (crop, _signal, options) => {
+        if (!options?.bypassCache) {
+          const hit = diskCache.lookup({
+            sha256: crop.sha256,
+            width: crop.width,
+            height: crop.height,
+            engine: "windows",
+            language: "ja",
+            route: "normal",
+            modelVersion: "winrt-v1",
+          });
+          if (hit) {
+            return {
+              text: hit.entry.text,
+              httpStatus: 200,
+              engine: hit.entry.engine,
+              fromCache: true,
+              cacheMatchType: hit.matchType,
+            };
+          }
+        }
+
+        if (mode === "fail-reread") {
+          throw new Error("Simulated offline Gemini error");
+        }
+
+        if (options?.forceEngine === "gemini") {
+          const freshText = "きょうは学校に行きます。";
+          diskCache.store(
+            {
+              sha256: crop.sha256,
+              width: crop.width,
+              height: crop.height,
+              text: freshText,
+              engine: "gemini",
+              language: "Japanese",
+              route: "normal",
+              modelVersion: "gemini-ocr-v3",
+            },
+            { overwriteSameCrop: true }
+          );
+          return { text: freshText, httpStatus: 200, engine: "gemini" };
+        }
+
+        const winText = "きようは学校に行きます。";
+        diskCache.store({
+          sha256: crop.sha256,
+          width: crop.width,
+          height: crop.height,
+          text: winText,
+          engine: "windows",
+          language: "ja",
+          route: "normal",
+          modelVersion: "winrt-v1",
+        });
+        return { text: winText, httpStatus: 200, engine: "windows" };
+      },
+      onUpdate: (snap) => snapshots.push(snap),
+    });
+
+    const crop = {
+      buffer: Buffer.from("same-crop-bytes"),
+      mimeType: "image/png",
+      filename: "crop.png",
+      width: 600,
+      height: 120,
+      capturedAt: Date.now(),
+      sha256: "sha_e2e_reread",
+    };
+
+    // 1. First capture misses cache and stores Windows result
+    mgr.startJob(crop, "windows");
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(snapshots.at(-1)?.status, "done");
+    assert.equal(snapshots.at(-1)?.fromCache, undefined);
+    assert.equal(snapshots.at(-1)?.result, "きようは学校に行きます。");
+
+    // 2. Second identical capture hits exact cache (0 token)
+    mgr.startJob(crop, "windows");
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(snapshots.at(-1)?.status, "done");
+    assert.equal(snapshots.at(-1)?.fromCache, true);
+    assert.equal(snapshots.at(-1)?.cacheMatchType, "exact");
+
+    // 3. Failed rereadWithGemini MUST keep old disk entry intact
+    mode = "fail-reread";
+    mgr.rereadWithGemini();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(snapshots.at(-1)?.status, "error");
+    assert.equal(
+      diskCache.lookup({
+        sha256: crop.sha256,
+        width: crop.width,
+        height: crop.height,
+        engine: "windows",
+        language: "ja",
+        route: "normal",
+        modelVersion: "winrt-v1",
+      })?.entry.text,
+      "きようは学校に行きます。"
+    );
+
+    // 4. Successful rereadWithGemini bypasses cache, returns fresh result (no cache badge), and overwrites disk entry
+    mode = "ok-reread";
+    mgr.rereadWithGemini();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(snapshots.at(-1)?.status, "done");
+    assert.equal(snapshots.at(-1)?.fromCache, undefined);
+    assert.equal(snapshots.at(-1)?.result, "きょうは学校に行きます。");
+
+    const reloaded = ocrCacheMod.createPersistentOcrCache({ filePath: cacheFile });
+    assert.equal(reloaded.size(), 1);
+    assert.equal(
+      reloaded.lookup({
+        sha256: crop.sha256,
+        width: crop.width,
+        height: crop.height,
+        engine: "gemini",
+        language: "Japanese",
+        route: "normal",
+        modelVersion: "gemini-ocr-v3",
+      })?.entry.text,
+      "きょうは学校に行きます。"
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Stage 6 PersistentOcrCache LRU 200 cap & rapid atomic writes: evicts oldest 50 of 250 with zero tmp files", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kotoba-ocr-lru200-"));
+  const cacheFile = path.join(tmpDir, "ocr-cache.json");
+  let clock = 1_700_000_000_000;
+
+  try {
+    const cache = ocrCacheMod.createPersistentOcrCache({
+      filePath: cacheFile,
+      maxEntries: 200,
+      now: () => ++clock,
+    });
+    for (let i = 0; i < 250; i++) {
+      cache.store({
+        sha256: `sha_lru_${i}`,
+        width: 400,
+        height: 100,
+        text: `文${i}`,
+        engine: "gemini",
+        language: "Japanese",
+        route: "normal",
+        modelVersion: "gemini-ocr-v3",
+      });
+    }
+    assert.equal(cache.size(), 200);
+    assert.equal(
+      cache.lookup({
+        sha256: "sha_lru_0",
+        width: 400,
+        height: 100,
+        engine: "gemini",
+        language: "Japanese",
+        route: "normal",
+        modelVersion: "gemini-ocr-v3",
+      }),
+      null
+    );
+    assert.equal(
+      cache.lookup({
+        sha256: "sha_lru_249",
+        width: 400,
+        height: 100,
+        engine: "gemini",
+        language: "Japanese",
+        route: "normal",
+        modelVersion: "gemini-ocr-v3",
+      })?.entry.text,
+      "文249"
+    );
+    assert.deepEqual(fs.readdirSync(tmpDir), ["ocr-cache.json"]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

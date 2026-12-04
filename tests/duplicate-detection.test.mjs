@@ -411,14 +411,21 @@ test("lruInsert & lruTouch: 500-entry cap evicts oldest, touch keeps entry alive
 test("Translation cache localStorage robustness: corrupt JSON, old-shape drop, >2000 char guard, overwrite, quota shrink", () => {
   const mockWin = makeMockWindow();
   const storage = loadTsModule("lib/storage.ts", { window: mockWin });
+  const readStoredCache = () => {
+    const raw = mockWin.localStorage.getItem("kotoba.translationCache.v1");
+    return raw ? JSON.parse(raw) : [];
+  };
 
-  // 1. Corrupt JSON -> no throw, empty cache
+  // Legacy wrappers must be removed
+  assert.equal(storage.getCachedTranslations, undefined);
+  assert.equal(storage.saveCachedTranslation, undefined);
+
+  // 1. Corrupt JSON -> no throw, cache miss
   mockWin.localStorage.setItem("kotoba.translationCache.v1", "{bad-json!!");
   assert.equal(
     storage.getCachedTranslation({ text: "こんにちは", sourceLanguage: "Japanese" }),
     null
   );
-  assert.equal(storage.getCachedTranslations().length, 0);
 
   // 2. Old-shape / invalid entries silently dropped without throwing
   mockWin.localStorage.setItem(
@@ -437,7 +444,6 @@ test("Translation cache localStorage robustness: corrupt JSON, old-shape drop, >
       null,
     ])
   );
-  assert.equal(storage.getCachedTranslations().length, 0);
   assert.equal(
     storage.getCachedTranslation({ text: "こんにちは", sourceLanguage: "Japanese" }),
     null
@@ -456,9 +462,13 @@ test("Translation cache localStorage robustness: corrupt JSON, old-shape drop, >
     }
   );
   assert.equal(skipped, null);
-  assert.equal(storage.getCachedTranslations().length, 0);
+  assert.equal(
+    storage.getCachedTranslation({ text: overLimitText, sourceLanguage: "Japanese" }),
+    null
+  );
 
   // 4. Normal set + overwrite + structured vocabulary payload preservation
+  //    (also verifies old-shape/garbage entries from step 2 were dropped on write)
   const params = { text: "食べる", sourceLanguage: "Japanese", task: "vocabulary" };
   storage.setCachedTranslation(params, {
     originalText: "食べる",
@@ -492,19 +502,28 @@ test("Translation cache localStorage robustness: corrupt JSON, old-shape drop, >
       relatedWords: [],
     },
   });
-  assert.equal(storage.getCachedTranslations().length, 1);
+  assert.equal(readStoredCache().length, 1);
   const vocabHit = storage.getCachedTranslation(params);
   assert.equal(vocabHit?.translation.translatedText, "กิน (อัปเดต)");
   assert.equal(vocabHit?.translation.vocabularyDetails?.explanation, "คำกริยากลุ่ม 2 ฉบับปรับปรุง");
 
-  // 5. Backward-compatible saveCachedTranslation + findLocalTranslation (including "auto")
-  storage.saveCachedTranslation({
-    originalText: "こんにちは　世界",
-    reading: "こんにちは せかい",
-    translatedText: "สวัสดีโลก",
-    sourceLanguage: "Japanese",
-    targetLanguage: "Thai",
-  });
+  // 5. Canonical setCachedTranslation + findLocalTranslation compatibility (including "auto")
+  storage.setCachedTranslation(
+    {
+      text: "こんにちは　世界",
+      sourceLanguage: "Japanese",
+      targetLanguage: "Thai",
+      task: "translation",
+      context: [],
+    },
+    {
+      originalText: "こんにちは　世界",
+      reading: "こんにちは せかい",
+      translatedText: "สวัสดีโลก",
+      sourceLanguage: "Japanese",
+      targetLanguage: "Thai",
+    }
+  );
   assert.equal(storage.findLocalTranslation("  こんにちは 世界  ", "Japanese")?.translatedText, "สวัสดีโลก");
   assert.equal(storage.findLocalTranslation("こんにちは 世界", "auto")?.translatedText, "สวัสดีโลก");
 
@@ -532,8 +551,9 @@ test("Translation cache localStorage robustness: corrupt JSON, old-shape drop, >
       }
     );
   });
-  // After shrink-and-retry, the newest entry survived and total count shrank
-  assert.ok(storage.getCachedTranslations().length >= 1);
+  // After shrink-and-retry, the newest entry survived and total count shrank from 4 to 2
+  const afterShrink = readStoredCache();
+  assert.ok(afterShrink.length >= 1 && afterShrink.length < 4);
   assert.equal(
     storage.getCachedTranslation({ text: "สอง", sourceLanguage: "Japanese" })?.translation
       .translatedText,
@@ -542,7 +562,11 @@ test("Translation cache localStorage robustness: corrupt JSON, old-shape drop, >
 
   // 7. clearTranslationCache empties store cleanly
   storage.clearTranslationCache();
-  assert.equal(storage.getCachedTranslations().length, 0);
+  assert.equal(mockWin.localStorage.getItem("kotoba.translationCache.v1"), null);
+  assert.equal(
+    storage.getCachedTranslation({ text: "สอง", sourceLanguage: "Japanese" }),
+    null
+  );
 });
 
 // ─── Step 1: Saved Text & Flashcard Deduplication Tests ─────────────────────

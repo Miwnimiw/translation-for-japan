@@ -261,27 +261,6 @@ export function setCachedTranslation(
   return entry;
 }
 
-export function getCachedTranslations(): TranslationCacheEntry[] {
-  return readTranslationCacheEntries();
-}
-
-/**
- * Backward-compatible thin wrapper for existing UI callers (app/ocr/page.tsx, app/translation/page.tsx).
- * Delegates directly to setCachedTranslation using the new key format.
- */
-export function saveCachedTranslation(data: TranslationData): void {
-  setCachedTranslation(
-    {
-      text: data.originalText,
-      sourceLanguage: data.sourceLanguage,
-      targetLanguage: data.targetLanguage,
-      task: "translation",
-      context: [],
-    },
-    data
-  );
-}
-
 export function clearTranslationCache(): void {
   if (!isBrowser()) return;
   try {

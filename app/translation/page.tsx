@@ -33,14 +33,16 @@ import {
   normalizeLookupText,
   hasCompleteDeepAnalysis,
   findLocalDeepAnalysis,
-  getCachedTranslation,
-  setCachedTranslation,
   TRANSLATION_CACHE_PROMPT_VERSION,
   type TranslationCacheKeyParams,
 } from "@/lib/storage";
 import {
+  getCachedTranslationAsync,
+  setCachedTranslationAsync,
+} from "@/lib/translation-cache-db";
+import {
   resolveCacheWriteParams,
-  resolveLocalTranslationLookup,
+  resolveLocalTranslationLookupAsync,
   type LocalTranslationSource,
 } from "@/lib/translation-lookup";
 import { generateId } from "@/lib/id";
@@ -274,11 +276,14 @@ export default function TranslationPage() {
         };
 
     if (!forceRefresh) {
-      const localHit = resolveLocalTranslationLookup({
+      const localHit = await resolveLocalTranslationLookupAsync({
         params: requestParams,
         savedTexts: getSavedTexts(),
-        getCached: getCachedTranslation,
+        getCachedAsync: getCachedTranslationAsync,
       });
+      if (!isMountedRef.current || requestId !== translateRequestIdRef.current) {
+        return;
+      }
       if (localHit) {
         const localDeep = findLocalDeepAnalysis(trimmed, localHit.data.sourceLanguage);
         lastTranslateParamsRef.current = requestParams;
@@ -338,7 +343,7 @@ export default function TranslationPage() {
       // Race-safe cache write using params captured before the request,
       // resolving "auto" to the detected language via pure helper.
       const cacheWriteParams = resolveCacheWriteParams(requestParams, parsedData.data);
-      setCachedTranslation(cacheWriteParams, parsedData.data);
+      void setCachedTranslationAsync(cacheWriteParams, parsedData.data);
 
       if (!isMountedRef.current || requestId !== translateRequestIdRef.current) {
         return;
@@ -466,11 +471,14 @@ export default function TranslationPage() {
       return;
     }
 
-    const cachedHit = resolveLocalTranslationLookup({
+    const cachedHit = await resolveLocalTranslationLookupAsync({
       params: vocabParams,
       savedTexts: [],
-      getCached: getCachedTranslation,
+      getCachedAsync: getCachedTranslationAsync,
     });
+    if (!isMountedRef.current || requestId !== vocabRequestIdRef.current) {
+      return;
+    }
     if (cachedHit) {
       const parsedCachedVocab = VocabularyResultSchema.safeParse(
         cachedHit.data.vocabularyDetails
@@ -540,7 +548,7 @@ export default function TranslationPage() {
         // Race-safe cache write using params captured before the request,
         // resolving "auto" to the detected language via pure helper.
         const vocabCacheWriteParams = resolveCacheWriteParams(vocabParams, parsedVocab.data);
-        setCachedTranslation(vocabCacheWriteParams, {
+        void setCachedTranslationAsync(vocabCacheWriteParams, {
           ...parsedData.data,
           vocabularyDetails: parsedVocab.data,
         });

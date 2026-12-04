@@ -23,18 +23,20 @@ import ResultCard from "@/components/ResultCard";
 import { TranslationResult, VocabularyEntry, FlashcardEntry, SavedTextEntry } from "@/lib/types";
 import {
   addFlashcard,
-  getCachedTranslation,
   getSavedTexts,
   normalizeLookupText,
   saveSavedText,
   saveVocabulary,
-  setCachedTranslation,
   TRANSLATION_CACHE_PROMPT_VERSION,
   type TranslationCacheKeyParams,
 } from "@/lib/storage";
 import {
+  getCachedTranslationAsync,
+  setCachedTranslationAsync,
+} from "@/lib/translation-cache-db";
+import {
   resolveCacheWriteParams,
-  resolveLocalTranslationLookup,
+  resolveLocalTranslationLookupAsync,
   type LocalTranslationSource,
 } from "@/lib/translation-lookup";
 import { generateId } from "@/lib/id";
@@ -762,11 +764,14 @@ export default function OcrPage() {
     setVocabResult(null);
 
     if (!forceRefresh) {
-      const localHit = resolveLocalTranslationLookup({
+      const localHit = await resolveLocalTranslationLookupAsync({
         params: requestParams,
         savedTexts: getSavedTexts(),
-        getCached: getCachedTranslation,
+        getCachedAsync: getCachedTranslationAsync,
       });
+      if (!isMountedRef.current || requestId !== directTranslateRequestIdRef.current) {
+        return;
+      }
       if (localHit) {
         lastDirectTranslateParamsRef.current = requestParams;
         setTranslating(false);
@@ -816,7 +821,7 @@ export default function OcrPage() {
       // Race-safe cache write using params captured before the request,
       // resolving "auto" to the detected language via pure helper.
       const cacheWriteParams = resolveCacheWriteParams(requestParams, parsedData.data);
-      setCachedTranslation(cacheWriteParams, parsedData.data);
+      void setCachedTranslationAsync(cacheWriteParams, parsedData.data);
 
       if (!isMountedRef.current || requestId !== directTranslateRequestIdRef.current) {
         return;

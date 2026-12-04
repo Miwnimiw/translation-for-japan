@@ -10,11 +10,35 @@ import {
   FolderOpen,
   KeyRound,
   Info,
+  Database,
+  Download,
+  Upload,
 } from "lucide-react";
 import { SourceLanguage } from "@/lib/types";
-import { getSettings, saveSettings, clearAllData, clearTranslationCache } from "@/lib/storage";
+import { getSettings, saveSettings, clearAllData } from "@/lib/storage";
+import {
+  TRANSLATION_CACHE_ALLOWED_MAX_ENTRIES,
+  TRANSLATION_CACHE_ALLOWED_TTL_DAYS,
+  type TranslationCacheConfig,
+  type TranslationCacheStats,
+} from "@/lib/translation-cache";
+import {
+  clearTranslationCacheAsync,
+  exportTranslationCacheJsonAsync,
+  getTranslationCacheStatsAsync,
+  importTranslationCacheJsonAsync,
+  saveTranslationCacheConfigAsync,
+} from "@/lib/translation-cache-db";
 import PersonalizationPanel from "./settings/PersonalizationPanel";
 import MotionSettings from "./settings/MotionSettings";
+import TranslationCacheModal from "./TranslationCacheModal";
+
+function formatCacheBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 type ApiStatus = "checking" | "connected" | "disconnected";
 
@@ -42,7 +66,10 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
   const [confirmClear, setConfirmClear] = useState(false);
   const [cleared, setCleared] = useState(false);
   const [confirmClearCache, setConfirmClearCache] = useState(false);
-  const [cacheCleared, setCacheCleared] = useState(false);
+  const [cacheStats, setCacheStats] = useState<TranslationCacheStats | null>(null);
+  const [cacheBusy, setCacheBusy] = useState(false);
+  const [cacheMessage, setCacheMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
   const [canClearOcrCache, setCanClearOcrCache] = useState(false);
   const [confirmClearOcrCache, setConfirmClearOcrCache] = useState(false);
   const [clearingOcrCache, setClearingOcrCache] = useState(false);
@@ -61,7 +88,29 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
   const clearedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cacheClearedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const ocrCacheMsgTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
   const isMountedRef = useRef(true);
+
+  const refreshCacheStats = useCallback(async () => {
+    try {
+      const stats = await getTranslationCacheStatsAsync();
+      if (isMountedRef.current) {
+        setCacheStats(stats);
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const showCacheMessage = useCallback((ok: boolean, text: string) => {
+    if (!isMountedRef.current) return;
+    setCacheMessage({ ok, text });
+    if (cacheClearedTimerRef.current) clearTimeout(cacheClearedTimerRef.current);
+    cacheClearedTimerRef.current = setTimeout(() => {
+      if (isMountedRef.current) setCacheMessage(null);
+      cacheClearedTimerRef.current = null;
+    }, 4000);
+  }, []);
 
   const checkStatus = useCallback(async () => {
     statusAbortRef.current?.abort();
@@ -89,6 +138,7 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
     setDefaultLanguage(getSettings().defaultLanguage);
     setCanClearOcrCache(typeof window !== "undefined" && typeof window.electronAPI?.clearOcrCache === "function");
     checkStatus();
+    void refreshCacheStats();
 
     window.electronAPI?.getAppVersion().then((v) => {
       if (isMountedRef.current && v) setAppVersion(v);
@@ -126,7 +176,7 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
         ocrCacheMsgTimerRef.current = null;
       }
     };
-  }, [checkStatus]);
+  }, [checkStatus, refreshCacheStats]);
 
   async function saveApiKey() {
     if (!window.electronAPI || !keyInput.trim()) return;
@@ -180,6 +230,7 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
 
   function handleClearData() {
     clearAllData();
+    void clearTranslationCacheAsync({ resetStats: true }).then(refreshCacheStats);
     setConfirmClear(false);
     setCleared(true);
     if (clearedTimerRef.current) clearTimeout(clearedTimerRef.current);
@@ -189,15 +240,86 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
     }, 2500);
   }
 
-  function handleClearTranslationCache() {
-    clearTranslationCache();
-    setConfirmClearCache(false);
-    setCacheCleared(true);
-    if (cacheClearedTimerRef.current) clearTimeout(cacheClearedTimerRef.current);
-    cacheClearedTimerRef.current = setTimeout(() => {
-      if (isMountedRef.current) setCacheCleared(false);
-      cacheClearedTimerRef.current = null;
-    }, 2500);
+  async function handleClearTranslationCache() {
+    if (cacheBusy) return;
+    setCacheBusy(true);
+    try {
+      await clearTranslationCacheAsync();
+      await refreshCacheStats();
+      if (!isMountedRef.current) return;
+      setConfirmClearCache(false);
+      showCacheMessage(true, "ล้างแคชคำแปลเรียบร้อยแล้ว");
+    } catch {
+      showCacheMessage(false, "ล้างแคชคำแปลไม่สำเร็จ");
+    } finally {
+      if (isMountedRef.current) setCacheBusy(false);
+    }
+  }
+
+  async function handleCacheConfigChange(patch: Partial<TranslationCacheConfig>) {
+    if (cacheBusy) return;
+    setCacheBusy(true);
+    try {
+      await saveTranslationCacheConfigAsync(patch);
+      await refreshCacheStats();
+      showCacheMessage(true, "บันทึกการตั้งค่าแคชแล้ว");
+    } catch {
+      showCacheMessage(false, "ไม่สามารถบันทึกการตั้งค่าแคชได้");
+    } finally {
+      if (isMountedRef.current) setCacheBusy(false);
+    }
+  }
+
+  async function handleExportCache() {
+    if (cacheBusy) return;
+    setCacheBusy(true);
+    try {
+      const { json, entryCount } = await exportTranslationCacheJsonAsync();
+      if (!isMountedRef.current) return;
+      const blob = new Blob([json], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const stamp = new Date().toISOString().slice(0, 10);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `kotoba-translation-cache-${stamp}.json`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showCacheMessage(true, `ส่งออกแคช ${entryCount.toLocaleString()} รายการเรียบร้อยแล้ว`);
+    } catch {
+      showCacheMessage(false, "ส่งออกแคชคำแปลไม่สำเร็จ");
+    } finally {
+      if (isMountedRef.current) setCacheBusy(false);
+    }
+  }
+
+  async function handleImportCacheFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || cacheBusy) return;
+
+    setCacheBusy(true);
+    try {
+      const raw = await file.text();
+      const res = await importTranslationCacheJsonAsync(raw);
+      if (!isMountedRef.current) return;
+      if (!res.ok) {
+        showCacheMessage(false, res.error);
+        return;
+      }
+      await refreshCacheStats();
+      const skippedNote =
+        res.skippedInvalid > 0 ? ` (ข้ามรายการไม่สมบูรณ์ ${res.skippedInvalid})` : "";
+      showCacheMessage(
+        true,
+        `นำเข้าสำเร็จ: เพิ่มใหม่ ${res.added.toLocaleString()}, อัปเดต ${res.updated.toLocaleString()}, คงเดิม ${res.keptExisting.toLocaleString()}${skippedNote}`
+      );
+    } catch {
+      showCacheMessage(false, "อ่านไฟล์นำเข้าไม่สำเร็จ");
+    } finally {
+      if (isMountedRef.current) setCacheBusy(false);
+    }
   }
 
   async function handleClearOcrCache() {
@@ -507,21 +629,135 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
           Data
         </h2>
         <div className="border border-line dark:border-line-dark rounded-lg p-4 mb-3">
-          <p className="text-sm text-ink dark:text-ink-dark">
-            แคชคำแปลบนเครื่อง
-          </p>
-          <p className="text-xs text-ink-soft dark:text-ink-dark/50 mt-1">
-            แคชนี้เก็บข้อความและผลคำแปลที่ผ่านมาไว้ในเครื่องนี้เท่านั้น เพื่อลดการใช้โควตาเมื่อแปลข้อความเดิมซ้ำ
-          </p>
-          {!confirmClearCache ? (
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <p className="text-sm text-ink dark:text-ink-dark flex items-center gap-1.5">
+                <Database size={14} className="text-ai-600 dark:text-ai-300" />
+                แคชคำแปลบนเครื่อง
+              </p>
+              <p className="text-xs text-ink-soft dark:text-ink-dark/50 mt-1">
+                เก็บข้อความและผลคำแปลไว้ในเครื่องนี้เท่านั้น เพื่อลดการใช้โควตาเมื่อแปลข้อความเดิมซ้ำ
+              </p>
+            </div>
+            {cacheStats && (
+              <span className="shrink-0 text-[10px] px-2 py-0.5 rounded-full border border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/60">
+                {cacheStats.storageBackend === "indexeddb" ? "IndexedDB" : "LocalStorage"}
+              </span>
+            )}
+          </div>
+
+          {/* Stats summary */}
+          <div className="mt-3 grid grid-cols-3 gap-2">
+            <div className="rounded bg-surface dark:bg-surface-dark/70 border border-line/70 dark:border-line-dark px-2.5 py-2">
+              <p className="text-[11px] text-ink-soft dark:text-ink-dark/50">รายการในแคช</p>
+              <p className="text-sm font-medium text-ink dark:text-ink-dark mt-0.5">
+                {cacheStats
+                  ? `${cacheStats.entryCount.toLocaleString()} / ${cacheStats.maxEntries.toLocaleString()}`
+                  : "—"}
+              </p>
+            </div>
+            <div className="rounded bg-surface dark:bg-surface-dark/70 border border-line/70 dark:border-line-dark px-2.5 py-2">
+              <p className="text-[11px] text-ink-soft dark:text-ink-dark/50">พื้นที่โดยประมาณ</p>
+              <p className="text-sm font-medium text-ink dark:text-ink-dark mt-0.5">
+                {cacheStats ? formatCacheBytes(cacheStats.approxBytes) : "—"}
+              </p>
+            </div>
+            <div className="rounded bg-surface dark:bg-surface-dark/70 border border-line/70 dark:border-line-dark px-2.5 py-2">
+              <p className="text-[11px] text-ink-soft dark:text-ink-dark/50">ประหยัด API แล้ว</p>
+              <p className="text-sm font-medium text-ai-700 dark:text-ai-200 mt-0.5">
+                {cacheStats ? `${cacheStats.totalHits.toLocaleString()} ครั้ง` : "—"}
+              </p>
+            </div>
+          </div>
+
+          {/* Config controls: Max Entries & TTL */}
+          <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <label className="flex flex-col gap-1 text-xs text-ink-soft dark:text-ink-dark/60">
+              <span>ขนาดแคชสูงสุด</span>
+              <select
+                disabled={cacheBusy || !cacheStats}
+                value={cacheStats?.maxEntries ?? 5000}
+                onChange={(e) =>
+                  void handleCacheConfigChange({
+                    maxEntries: Number(e.target.value) as TranslationCacheConfig["maxEntries"],
+                  })
+                }
+                className="rounded border border-line dark:border-line-dark bg-surface dark:bg-surface-dark px-2.5 py-1.5 text-xs text-ink dark:text-ink-dark focus:outline-none focus:border-ai-500 disabled:opacity-50"
+              >
+                {TRANSLATION_CACHE_ALLOWED_MAX_ENTRIES.map((cap) => (
+                  <option key={cap} value={cap}>
+                    {cap.toLocaleString()} รายการ
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-xs text-ink-soft dark:text-ink-dark/60">
+              <span>อายุแคช (TTL)</span>
+              <select
+                disabled={cacheBusy || !cacheStats}
+                value={cacheStats?.ttlDays ?? 0}
+                onChange={(e) =>
+                  void handleCacheConfigChange({
+                    ttlDays: Number(e.target.value) as TranslationCacheConfig["ttlDays"],
+                  })
+                }
+                className="rounded border border-line dark:border-line-dark bg-surface dark:bg-surface-dark px-2.5 py-1.5 text-xs text-ink dark:text-ink-dark focus:outline-none focus:border-ai-500 disabled:opacity-50"
+              >
+                {TRANSLATION_CACHE_ALLOWED_TTL_DAYS.map((days) => (
+                  <option key={days} value={days}>
+                    {days === 0 ? "ไม่หมดอายุ" : `${days} วัน`}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          {/* Actions */}
+          <input
+            ref={importFileInputRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={(e) => void handleImportCacheFile(e)}
+            className="hidden"
+          />
+          <div className="mt-3 flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setConfirmClearCache(true)}
-              className="kotoba-btn focus-ring mt-3 text-sm font-medium text-ai-700 dark:text-ai-200 border border-ai-300 dark:border-ai-500 rounded px-4 py-2 hover:bg-ai-50 dark:hover:bg-ai-700/20"
+              disabled={cacheBusy}
+              onClick={() => setInspectorOpen(true)}
+              className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium text-ink dark:text-ink-dark border border-line dark:border-line-dark rounded px-3 py-1.5 hover:bg-surface dark:hover:bg-surface-dark disabled:opacity-50"
             >
-              ล้างแคชคำแปล
+              <Database size={13} /> จัดการรายการ
             </button>
-          ) : (
+            <button
+              type="button"
+              disabled={cacheBusy}
+              onClick={() => void handleExportCache()}
+              className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium text-ink dark:text-ink-dark border border-line dark:border-line-dark rounded px-3 py-1.5 hover:bg-surface dark:hover:bg-surface-dark disabled:opacity-50"
+            >
+              <Download size={13} /> ส่งออก (.json)
+            </button>
+            <button
+              type="button"
+              disabled={cacheBusy}
+              onClick={() => importFileInputRef.current?.click()}
+              className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium text-ink dark:text-ink-dark border border-line dark:border-line-dark rounded px-3 py-1.5 hover:bg-surface dark:hover:bg-surface-dark disabled:opacity-50"
+            >
+              <Upload size={13} /> นำเข้า (.json)
+            </button>
+            {!confirmClearCache && (
+              <button
+                type="button"
+                disabled={cacheBusy}
+                onClick={() => setConfirmClearCache(true)}
+                className="kotoba-btn focus-ring text-xs font-medium text-ai-700 dark:text-ai-200 border border-ai-300 dark:border-ai-500 rounded px-3 py-1.5 hover:bg-ai-50 dark:hover:bg-ai-700/20 disabled:opacity-50"
+              >
+                ล้างแคชคำแปล
+              </button>
+            )}
+          </div>
+
+          {confirmClearCache && (
             <div className="kotoba-reveal mt-3 flex items-center gap-2 bg-ai-50/70 dark:bg-ai-700/20 rounded px-3 py-2.5">
               <AlertTriangle size={15} className="text-ai-600 dark:text-ai-300 shrink-0" />
               <span className="text-sm text-ink dark:text-ink-dark flex-1">
@@ -529,24 +765,38 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
               </span>
               <button
                 type="button"
-                onClick={handleClearTranslationCache}
-                className="kotoba-btn focus-ring text-xs font-medium bg-ai-600 text-white rounded px-3 py-1.5 hover:bg-ai-700"
+                disabled={cacheBusy}
+                onClick={() => void handleClearTranslationCache()}
+                className="kotoba-btn focus-ring text-xs font-medium bg-ai-600 text-white rounded px-3 py-1.5 hover:bg-ai-700 disabled:opacity-50"
               >
                 ยืนยัน
               </button>
               <button
                 type="button"
+                disabled={cacheBusy}
                 onClick={() => setConfirmClearCache(false)}
-                className="kotoba-btn focus-ring text-xs text-ink-soft dark:text-ink-dark/60 rounded px-2 py-1.5"
+                className="kotoba-btn focus-ring text-xs text-ink-soft dark:text-ink-dark/60 rounded px-2 py-1.5 disabled:opacity-50"
               >
                 ยกเลิก
               </button>
             </div>
           )}
-          {cacheCleared && (
-            <p className="mt-2 text-xs text-ai-600 dark:text-ai-300">ล้างแคชคำแปลเรียบร้อยแล้ว</p>
+
+          {cacheMessage && (
+            <p
+              className={`mt-2 text-xs ${
+                cacheMessage.ok ? "text-ai-600 dark:text-ai-300" : "text-vermilion"
+              }`}
+            >
+              {cacheMessage.text}
+            </p>
           )}
         </div>
+        <TranslationCacheModal
+          open={inspectorOpen}
+          onClose={() => setInspectorOpen(false)}
+          onChanged={() => void refreshCacheStats()}
+        />
         {canClearOcrCache && (
           <div className="border border-line dark:border-line-dark rounded-lg p-4 mb-3">
             <p className="text-sm text-ink dark:text-ink-dark">

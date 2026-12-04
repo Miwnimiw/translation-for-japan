@@ -15,12 +15,14 @@ import {
   saveVocabulary,
   hasCompleteDeepAnalysis,
   findLocalDeepAnalysis,
-  getCachedTranslation,
-  setCachedTranslation,
   TRANSLATION_CACHE_PROMPT_VERSION,
   type TranslationCacheKeyParams,
 } from "@/lib/storage";
-import { resolveLocalTranslationLookup } from "@/lib/translation-lookup";
+import {
+  getCachedTranslationAsync,
+  setCachedTranslationAsync,
+} from "@/lib/translation-cache-db";
+import { resolveLocalTranslationLookupAsync } from "@/lib/translation-lookup";
 import { TranslationDataSchema, VocabularyResultSchema } from "@/lib/schemas";
 import { generateId } from "@/lib/id";
 
@@ -247,11 +249,14 @@ export default function SavedTextPage() {
         return;
       }
 
-      const cachedHit = resolveLocalTranslationLookup({
+      const cachedHit = await resolveLocalTranslationLookupAsync({
         params: vocabParams,
         savedTexts: [],
-        getCached: getCachedTranslation,
+        getCachedAsync: getCachedTranslationAsync,
       });
+      if (!isMountedRef.current || requestId !== deepAnalysisRequestIdRef.current) {
+        return;
+      }
       if (cachedHit?.data.vocabularyDetails) {
         const parsedCached = VocabularyResultSchema.safeParse(cachedHit.data.vocabularyDetails);
         if (parsedCached.success) {
@@ -317,7 +322,7 @@ export default function SavedTextPage() {
       }
 
       // Race-safe cache write (overwrites cache entry only).
-      setCachedTranslation(vocabParams, {
+      void setCachedTranslationAsync(vocabParams, {
         ...parsedData.data,
         vocabularyDetails: parsedVocab.data,
       });

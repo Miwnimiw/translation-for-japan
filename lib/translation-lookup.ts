@@ -17,6 +17,12 @@ export interface LocalTranslationLookupInput {
   getCached: (params: TranslationCacheKeyParams) => TranslationCacheEntry | null;
 }
 
+export interface LocalTranslationLookupAsyncInput {
+  params: TranslationCacheKeyParams;
+  savedTexts: readonly SavedTextEntry[];
+  getCachedAsync: (params: TranslationCacheKeyParams) => Promise<TranslationCacheEntry | null>;
+}
+
 export interface LocalTranslationLookupHit {
   source: LocalTranslationSource;
   data: TranslationData;
@@ -107,6 +113,72 @@ export function resolveLocalTranslationLookup(
         source: "cache",
         data: hit.translation,
       };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Async counterpart of `resolveLocalTranslationLookup` for IndexedDB-backed cache (v2).
+ * Keeps the exact same deterministic order:
+ * 1. Saved Text library (only when task === "translation" and context is empty).
+ * 2. Persistent translation cache via injected `getCachedAsync(params)` (Japanese -> English -> auto).
+ * 3. Safe-default: any async store error resolves to a cache MISS (null).
+ */
+export async function resolveLocalTranslationLookupAsync(
+  input: LocalTranslationLookupAsyncInput
+): Promise<LocalTranslationLookupHit | null> {
+  const { params, savedTexts, getCachedAsync } = input;
+  const normalizedText = normalizeLookupText(params.text);
+  if (!normalizedText) return null;
+
+  const task = params.task ?? "translation";
+  const normalizedContext = normalizeCacheContext(params.context);
+
+  // 1. Saved Text lookup (only for context-free translation requests)
+  if (task === "translation" && normalizedContext.length === 0) {
+    const savedMatch = savedTexts.find(
+      (entry) =>
+        normalizeLookupText(entry.originalText) === normalizedText &&
+        typeof entry.translatedSummary === "string" &&
+        entry.translatedSummary.trim().length > 0 &&
+        isLanguageMatch(entry.sourceLanguage, params.sourceLanguage)
+    );
+    if (savedMatch) {
+      return {
+        source: "saved",
+        data: {
+          originalText: savedMatch.originalText,
+          reading: savedMatch.reading ?? savedMatch.result?.reading ?? null,
+          translatedText: savedMatch.translatedSummary,
+          sourceLanguage: savedMatch.sourceLanguage,
+          targetLanguage: "Thai",
+        },
+      };
+    }
+  }
+
+  // 2. Async translation cache lookup (probe resolved languages first, "auto" last)
+  const candidateLanguages: Array<TranslationCacheKeyParams["sourceLanguage"]> =
+    params.sourceLanguage === "auto"
+      ? ["Japanese", "English", "auto"]
+      : [params.sourceLanguage];
+
+  for (const candidateLang of candidateLanguages) {
+    try {
+      const hit = await getCachedAsync({
+        ...params,
+        sourceLanguage: candidateLang,
+      });
+      if (hit) {
+        return {
+          source: "cache",
+          data: hit.translation,
+        };
+      }
+    } catch {
+      // Safe-default: treat cache backend errors as a MISS, never fail translation.
     }
   }
 

@@ -40,7 +40,16 @@ import {
   getCachedTranslationAsync,
   setCachedTranslationAsync,
 } from "@/lib/translation-cache-db";
+import type { DictionaryHitMeta } from "@/lib/dictionary-types";
 import {
+  ensureStarterSeeded,
+  getDictionaryEnabled,
+  lookupLocalDictionaryAsync,
+  recordDictionaryHit,
+} from "@/lib/dictionary-db";
+import { buildDictionaryHitView } from "@/lib/dictionary-ui";
+import {
+  getLocalSourceLookupPolicy,
   resolveCacheWriteParams,
   resolveLocalTranslationLookupAsync,
   type LocalTranslationSource,
@@ -75,6 +84,7 @@ export default function TranslationPage() {
   // Phase 1 Translation Data
   const [translation, setTranslation] = useState<TranslationData | null>(null);
   const [translationSource, setTranslationSource] = useState<LocalTranslationSource | null>(null);
+  const [dictionaryMeta, setDictionaryMeta] = useState<DictionaryHitMeta | null>(null);
 
   // Phase 2 Vocabulary Explanation (optional deep dive)
   const [vocabResult, setVocabResult] = useState<TranslationResult | null>(null);
@@ -127,6 +137,16 @@ export default function TranslationPage() {
         savedCardTimerRef.current = null;
       }
     };
+  }, []);
+
+  useEffect(() => {
+    try {
+      if (getDictionaryEnabled()) {
+        void ensureStarterSeeded().catch(() => {});
+      }
+    } catch {
+      // Never throw or block rendering if storage/IndexedDB is unavailable.
+    }
   }, []);
 
   useEffect(() => {
@@ -252,6 +272,7 @@ export default function TranslationPage() {
     setSavedCard(false);
     setPendingDupCard(null);
     setVocabSuccessTick(0);
+    setDictionaryMeta(null);
 
     const normalizedTrimmed = normalizeLookupText(trimmed);
     const activeContext = options?.capturedParams
@@ -275,28 +296,51 @@ export default function TranslationPage() {
           promptVersion: TRANSLATION_CACHE_PROMPT_VERSION,
         };
 
-    if (!forceRefresh) {
+    // forceRefresh === true bypasses Saved Text, Cache v2, and Local Dictionary entirely
+    // so explicit escalation ("แปลละเอียดด้วย AI" / "แปลใหม่") always calls Gemini API.
+    const localLookupPolicy = getLocalSourceLookupPolicy({
+      forceRefresh,
+      context: requestParams.context,
+    });
+    if (!localLookupPolicy.skipAllLocalSources) {
       const localHit = await resolveLocalTranslationLookupAsync({
         params: requestParams,
-        savedTexts: getSavedTexts(),
+        savedTexts: localLookupPolicy.skipContextFreeSources ? [] : getSavedTexts(),
         getCachedAsync: getCachedTranslationAsync,
+        lookupDictionaryAsync: localLookupPolicy.skipContextFreeSources
+          ? undefined
+          : lookupLocalDictionaryAsync,
       });
       if (!isMountedRef.current || requestId !== translateRequestIdRef.current) {
         return;
       }
       if (localHit) {
+        if (localHit.source === "dictionary") {
+          recordDictionaryHit();
+          lastTranslateParamsRef.current = requestParams;
+          setLoading(false);
+          setLoadingLang(null);
+          setTranslation(localHit.data);
+          setTranslationSource("dictionary");
+          setDictionaryMeta(localHit.dictionaryMeta ?? null);
+          setVocabResult(null);
+          appendSessionContext(trimmed);
+          return;
+        }
         const localDeep = findLocalDeepAnalysis(trimmed, localHit.data.sourceLanguage);
         lastTranslateParamsRef.current = requestParams;
         setLoading(false);
         setLoadingLang(null);
         setTranslation(localHit.data);
         setTranslationSource(localHit.source);
+        setDictionaryMeta(null);
         setVocabResult(localDeep);
         appendSessionContext(trimmed);
         return;
       }
       setTranslation(null);
       setTranslationSource(null);
+      setDictionaryMeta(null);
       setVocabResult(null);
     }
 
@@ -352,6 +396,7 @@ export default function TranslationPage() {
       lastTranslateParamsRef.current = cacheWriteParams;
       setTranslation(parsedData.data);
       setTranslationSource(null);
+      setDictionaryMeta(null);
       setVocabResult(null);
       appendSessionContext(requestParams.text);
     } catch (err) {
@@ -589,6 +634,7 @@ export default function TranslationPage() {
     setText("");
     setTranslation(null);
     setTranslationSource(null);
+    setDictionaryMeta(null);
     lastTranslateParamsRef.current = null;
     setVocabResult(null);
     setError(null);
@@ -654,6 +700,7 @@ export default function TranslationPage() {
       },
       sourceLanguage: translation.sourceLanguage,
       createdAt: new Date().toISOString(),
+      ...(translationSource === "dictionary" ? { savedFrom: "dictionary" as const } : {}),
     };
 
     const res = saveSavedText(entry);
@@ -801,6 +848,11 @@ export default function TranslationPage() {
       setSavedCard(true);
     }
   }
+
+  const dictView =
+    translationSource === "dictionary" && dictionaryMeta
+      ? buildDictionaryHitView(dictionaryMeta)
+      : null;
 
   return (
     <div className="max-w-3xl mx-auto px-5 sm:px-8 py-8 sm:py-10">
@@ -953,8 +1005,23 @@ export default function TranslationPage() {
                 {translation.targetLanguage}
               </span>
               {translationSource && (
-                <span className="inline-flex items-center rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 px-2 py-0.5 text-[11px] font-medium">
-                  {translationSource === "saved" ? "จากคลังที่บันทึกไว้" : "จากแคช (0 Token)"}
+                <span
+                  className={
+                    translationSource === "dictionary"
+                      ? "inline-flex items-center rounded-full bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 px-2 py-0.5 text-[11px] font-medium"
+                      : "inline-flex items-center rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 px-2 py-0.5 text-[11px] font-medium"
+                  }
+                >
+                  {translationSource === "dictionary"
+                    ? (dictView?.badgeText ?? "จากพจนานุกรมในเครื่อง (0 Token)")
+                    : translationSource === "saved"
+                      ? "จากคลังที่บันทึกไว้"
+                      : "จากแคช (0 Token)"}
+                </span>
+              )}
+              {dictView?.deinflectionPill && (
+                <span className="inline-flex items-center rounded-full bg-indigo-500/5 text-indigo-700/90 dark:text-indigo-200/90 border border-indigo-500/20 px-2 py-0.5 text-[11px]">
+                  {dictView.deinflectionPill}
                 </span>
               )}
             </div>
@@ -971,7 +1038,9 @@ export default function TranslationPage() {
                   ) : (
                     <RotateCcw size={12} />
                   )}
-                  แปลใหม่
+                  {translationSource === "dictionary"
+                    ? (dictView?.escalateLabel ?? "แปลละเอียดด้วย AI")
+                    : "แปลใหม่"}
                 </button>
               )}
               <button
@@ -995,6 +1064,11 @@ export default function TranslationPage() {
               <p className="text-xl sm:text-2xl text-ink dark:text-ink-dark font-medium leading-relaxed">
                 {translation.translatedText}
               </p>
+              {dictView?.coverageHint && (
+                <p className="mt-1.5 text-xs text-ink-soft dark:text-ink-dark/60">
+                  {dictView.coverageHint}
+                </p>
+              )}
             </div>
 
             <div className="pt-3 border-t border-line dark:border-line-dark">

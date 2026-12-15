@@ -420,6 +420,27 @@ export function saveSavedText(entry: SavedTextEntry): SaveSavedTextResult {
 
   if (existingIndex >= 0) {
     const existing = all[existingIndex];
+    const shouldUpgradeDictionarySave =
+      existing.savedFrom === "dictionary" && entry.savedFrom !== "dictionary";
+
+    const nextTranslatedSummary = shouldUpgradeDictionarySave
+      ? entry.translatedSummary?.trim()
+        ? entry.translatedSummary
+        : existing.translatedSummary
+      : existing.translatedSummary?.trim()
+        ? existing.translatedSummary
+        : entry.translatedSummary;
+
+    const nextResult = shouldUpgradeDictionarySave
+      ? mergeTranslationResultFillEmptyOnly(
+          {
+            ...existing.result,
+            meaning: hasCompleteDeepAnalysis(existing.result) ? existing.result.meaning : [],
+          },
+          entry.result
+        )
+      : mergeTranslationResultFillEmptyOnly(existing.result, entry.result);
+
     const merged: SavedTextEntry = {
       ...existing,
       id: existing.id,
@@ -428,11 +449,12 @@ export function saveSavedText(entry: SavedTextEntry): SaveSavedTextResult {
       createdAt: existing.createdAt,
       updatedAt: new Date().toISOString(),
       reading: existing.reading?.trim() ? existing.reading : entry.reading ?? existing.reading,
-      translatedSummary: existing.translatedSummary?.trim()
-        ? existing.translatedSummary
-        : entry.translatedSummary,
-      result: mergeTranslationResultFillEmptyOnly(existing.result, entry.result),
+      translatedSummary: nextTranslatedSummary,
+      result: nextResult,
     };
+    if (shouldUpgradeDictionarySave) {
+      delete merged.savedFrom;
+    }
     const next = all.map((t, idx) => (idx === existingIndex ? merged : t));
     write(KEYS.savedText, next);
     return { status: "updated", entry: merged };
@@ -452,7 +474,30 @@ export function deleteSavedText(id: string) {
 export function updateSavedText(id: string, patch: Partial<SavedTextEntry>) {
   write(
     KEYS.savedText,
-    getSavedTexts().map((t) => (t.id === id ? { ...t, ...patch } : t))
+    getSavedTexts().map((t) => {
+      if (t.id !== id) return t;
+      const next: SavedTextEntry = { ...t, ...patch };
+
+      // Clear dictionary-origin flag only on explicit clear (`savedFrom: undefined`)
+      // or when a user-facing text field actually changed value (so attaching deep analysis
+      // with an unchanged reading does not strip `savedFrom`).
+      const explicitClear = "savedFrom" in patch && patch.savedFrom === undefined;
+      const originalTextChanged =
+        typeof patch.originalText === "string" && patch.originalText !== t.originalText;
+      const translatedSummaryChanged =
+        typeof patch.translatedSummary === "string" &&
+        patch.translatedSummary !== t.translatedSummary;
+      const readingChanged =
+        "reading" in patch && (patch.reading ?? null) !== (t.reading ?? null);
+
+      if (
+        patch.savedFrom !== "dictionary" &&
+        (explicitClear || originalTextChanged || translatedSummaryChanged || readingChanged)
+      ) {
+        delete next.savedFrom;
+      }
+      return next;
+    })
   );
 }
 

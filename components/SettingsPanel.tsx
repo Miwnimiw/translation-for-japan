@@ -13,6 +13,8 @@ import {
   Database,
   Download,
   Upload,
+  BookOpen,
+  X,
 } from "lucide-react";
 import { SourceLanguage } from "@/lib/types";
 import { getSettings, saveSettings, clearAllData } from "@/lib/storage";
@@ -29,9 +31,28 @@ import {
   importTranslationCacheJsonAsync,
   saveTranslationCacheConfigAsync,
 } from "@/lib/translation-cache-db";
+import {
+  ensureStarterSeeded,
+  getDictionaryEnabled,
+  getDictionaryInfoDismissed,
+  getDictionaryStats,
+  importDictionaryPack,
+  listDictionaryPacks,
+  setDictionaryEnabled,
+  setDictionaryInfoDismissed,
+  type DictionaryStats,
+} from "@/lib/dictionary-db";
+import {
+  buildDictionaryImportReport,
+  formatDictionaryBytes,
+  formatDictionaryMegabytes,
+  preflightDictionaryImport,
+  type DictionaryImportReport,
+} from "@/lib/dictionary-manager";
 import PersonalizationPanel from "./settings/PersonalizationPanel";
 import MotionSettings from "./settings/MotionSettings";
 import TranslationCacheModal from "./TranslationCacheModal";
+import DictionaryManagerModal from "./DictionaryManagerModal";
 
 function formatCacheBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -75,6 +96,22 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
   const [clearingOcrCache, setClearingOcrCache] = useState(false);
   const [ocrCacheMessage, setOcrCacheMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
+  // Local Dictionary state
+  const [dictEnabled, setDictEnabled] = useState(true);
+  const [dictInfoDismissed, setDictInfoDismissed] = useState(true);
+  const [dictStats, setDictStats] = useState<DictionaryStats | null>(null);
+  const [dictManagerOpen, setDictManagerOpen] = useState(false);
+  const [dictImporting, setDictImporting] = useState(false);
+  const [dictImportProgress, setDictImportProgress] = useState<{ written: number; total: number } | null>(null);
+  const [dictPendingCollision, setDictPendingCollision] = useState<{
+    fileName: string;
+    rawText: string;
+    packId: string;
+    packName: string;
+    entryCount: number;
+  } | null>(null);
+  const [dictImportReport, setDictImportReport] = useState<DictionaryImportReport | null>(null);
+
   // Desktop (Electron) runtime & version state
   const [desktop, setDesktop] = useState<DesktopStatus | null>(null);
   const [appVersion, setAppVersion] = useState<string | null>(null);
@@ -89,6 +126,8 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
   const cacheClearedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const ocrCacheMsgTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const importFileInputRef = useRef<HTMLInputElement | null>(null);
+  const dictImportFileInputRef = useRef<HTMLInputElement | null>(null);
+  const dictStatsReqSeqRef = useRef(0);
   const isMountedRef = useRef(true);
 
   const refreshCacheStats = useCallback(async () => {
@@ -96,6 +135,18 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
       const stats = await getTranslationCacheStatsAsync();
       if (isMountedRef.current) {
         setCacheStats(stats);
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const refreshDictStats = useCallback(async () => {
+    const seq = ++dictStatsReqSeqRef.current;
+    try {
+      const stats = await getDictionaryStats();
+      if (isMountedRef.current && seq === dictStatsReqSeqRef.current) {
+        setDictStats(stats);
       }
     } catch {
       /* ignore */
@@ -137,8 +188,17 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
     isMountedRef.current = true;
     setDefaultLanguage(getSettings().defaultLanguage);
     setCanClearOcrCache(typeof window !== "undefined" && typeof window.electronAPI?.clearOcrCache === "function");
+    const enabledInitial = getDictionaryEnabled();
+    setDictEnabled(enabledInitial);
+    setDictInfoDismissed(getDictionaryInfoDismissed());
     checkStatus();
     void refreshCacheStats();
+    void (async () => {
+      if (enabledInitial) {
+        await ensureStarterSeeded().catch(() => false);
+      }
+      await refreshDictStats();
+    })();
 
     window.electronAPI?.getAppVersion().then((v) => {
       if (isMountedRef.current && v) setAppVersion(v);
@@ -176,7 +236,7 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
         ocrCacheMsgTimerRef.current = null;
       }
     };
-  }, [checkStatus, refreshCacheStats]);
+  }, [checkStatus, refreshCacheStats, refreshDictStats]);
 
   async function saveApiKey() {
     if (!window.electronAPI || !keyInput.trim()) return;
@@ -320,6 +380,142 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
     } finally {
       if (isMountedRef.current) setCacheBusy(false);
     }
+  }
+
+  function handleToggleDictionaryEnabled() {
+    const next = !dictEnabled;
+    setDictEnabled(next);
+    setDictionaryEnabled(next);
+    if (next) {
+      void (async () => {
+        await ensureStarterSeeded().catch(() => false);
+        await refreshDictStats();
+      })();
+    } else {
+      void refreshDictStats();
+    }
+  }
+
+  function handleDismissDictInfo() {
+    setDictInfoDismissed(true);
+    setDictionaryInfoDismissed(true);
+  }
+
+  async function executeDictImport(rawText: string, replaceExisting: boolean) {
+    setDictImporting(true);
+    setDictImportProgress(null);
+    setDictPendingCollision(null);
+    setDictImportReport(null);
+    try {
+      const res = await importDictionaryPack(rawText, {
+        replaceExisting,
+        isBuiltIn: false,
+        onProgress: (written, total) => {
+          if (isMountedRef.current) {
+            setDictImportProgress({ written, total });
+          }
+        },
+      });
+      if (!isMountedRef.current) return;
+      if (!res.ok) {
+        setDictImportReport(buildDictionaryImportReport({ ok: false, error: res.error }));
+        return;
+      }
+      setDictImportReport(
+        buildDictionaryImportReport({
+          ok: true,
+          packId: res.meta.packId,
+          packName: res.meta.name,
+          entryCount: res.entryCount,
+          skippedCount: res.skippedCount,
+          duplicateCount: res.duplicateCount,
+          errors: res.errors,
+        })
+      );
+      await refreshDictStats();
+    } catch {
+      if (!isMountedRef.current) return;
+      setDictImportReport(
+        buildDictionaryImportReport({ ok: false, error: "นำเข้าชุดพจนานุกรมไม่สำเร็จ" })
+      );
+    } finally {
+      if (isMountedRef.current) {
+        setDictImporting(false);
+        setDictImportProgress(null);
+      }
+    }
+  }
+
+  async function handleImportDictFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || dictImporting) return;
+
+    setDictPendingCollision(null);
+    setDictImportReport(null);
+
+    const existingPacks = await listDictionaryPacks();
+    if (!isMountedRef.current) return;
+    const existingPackIds = existingPacks.map((p) => p.packId);
+
+    const earlyCheck = preflightDictionaryImport({
+      fileName: file.name,
+      fileSizeBytes: file.size,
+      existingPackIds,
+    });
+    if (!earlyCheck.ok) {
+      setDictImportReport(
+        buildDictionaryImportReport({
+          ok: false,
+          error: earlyCheck.error,
+          rejectedCount: earlyCheck.rejectedCount,
+        })
+      );
+      return;
+    }
+
+    let rawText = "";
+    try {
+      rawText = await file.text();
+    } catch {
+      if (!isMountedRef.current) return;
+      setDictImportReport(
+        buildDictionaryImportReport({ ok: false, error: "ไม่สามารถอ่านไฟล์ที่เลือกได้" })
+      );
+      return;
+    }
+
+    if (!isMountedRef.current) return;
+
+    const fullCheck = preflightDictionaryImport({
+      fileName: file.name,
+      fileSizeBytes: file.size,
+      rawText,
+      existingPackIds,
+    });
+    if (!fullCheck.ok) {
+      setDictImportReport(
+        buildDictionaryImportReport({
+          ok: false,
+          error: fullCheck.error,
+          rejectedCount: fullCheck.rejectedCount,
+        })
+      );
+      return;
+    }
+
+    if (fullCheck.requiresReplaceConfirm && fullCheck.parsed) {
+      setDictPendingCollision({
+        fileName: file.name,
+        rawText,
+        packId: fullCheck.parsed.meta.packId,
+        packName: fullCheck.parsed.meta.name,
+        entryCount: fullCheck.parsed.entries.length,
+      });
+      return;
+    }
+
+    await executeDictImport(rawText, false);
   }
 
   async function handleClearOcrCache() {
@@ -624,9 +820,9 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
         </div>
       </section>
 
-      <section>
+      <section className={sectionSpacing}>
         <h2 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50 mb-3">
-          Data
+          Local Cloud &amp; Zero-Token Mode
         </h2>
         <div className="border border-line dark:border-line-dark rounded-lg p-4 mb-3">
           <div className="flex items-start justify-between gap-2">
@@ -797,6 +993,221 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
           onClose={() => setInspectorOpen(false)}
           onChanged={() => void refreshCacheStats()}
         />
+
+        {/* Local Dictionary (Offline) Card */}
+        <div className="border border-line dark:border-line-dark rounded-lg p-4">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <p className="text-sm text-ink dark:text-ink-dark flex items-center gap-1.5">
+                <BookOpen size={14} className="text-ai-600 dark:text-ai-300" />
+                พจนานุกรมในเครื่อง (Offline)
+              </p>
+              <p className="text-xs text-ink-soft dark:text-ink-dark/50 mt-1">
+                เปิดดูความหมายคำศัพท์เดี่ยวและคำผันจากเครื่องนี้โดยไม่ใช้ AI (0 Token) สำหรับคำที่ยังไม่เคยแปล
+              </p>
+            </div>
+            <span className="shrink-0 text-[10px] px-2 py-0.5 rounded-full border border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/60">
+              IndexedDB
+            </span>
+          </div>
+
+          {/* Master ON/OFF Toggle */}
+          <div className="mt-3 flex items-center justify-between gap-3 rounded bg-surface dark:bg-surface-dark/70 border border-line/70 dark:border-line-dark px-3 py-2">
+            <span className="text-xs font-medium text-ink dark:text-ink-dark">
+              เปิดใช้งานพจนานุกรมในเครื่อง
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={dictEnabled}
+              aria-label="เปิดใช้งานพจนานุกรมในเครื่อง"
+              onClick={handleToggleDictionaryEnabled}
+              className={`kotoba-btn focus-ring relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+                dictEnabled
+                  ? "bg-ai-600 border-ai-600"
+                  : "bg-line dark:bg-line-dark border-line dark:border-line-dark"
+              }`}
+            >
+              <span
+                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                  dictEnabled ? "translate-x-4" : "translate-x-0.5"
+                }`}
+              />
+            </button>
+          </div>
+
+          {/* One-time dismissible info note */}
+          {!dictInfoDismissed && (
+            <div className="kotoba-reveal mt-3 rounded-lg border border-ai-200 dark:border-ai-700/60 bg-ai-50/60 dark:bg-ai-700/15 px-3 py-2.5 text-xs text-ink dark:text-ink-dark space-y-2">
+              <p className="leading-relaxed">
+                พจนานุกรมในเครื่องทำงานแบบออฟไลน์ (0 Token) — ไม่ต้องใช้การ์ดจอ
+                ใช้งานได้กับคอมพิวเตอร์หรือโน้ตบุ๊กทุกรุ่น ข้อมูลทั้งหมดเก็บไว้ในเครื่องนี้เท่านั้น (ชุดเริ่มต้นใช้พื้นที่ดิสก์ประมาณ{" "}
+                {(() => {
+                  const mb = formatDictionaryMegabytes(
+                    dictStats?.starterApproxBytes || dictStats?.approxBytes || 0
+                  );
+                  return mb ? `${mb} MB` : "กำลังคำนวณ...";
+                })()}
+                ) สามารถเปิด/ปิดได้ตลอดเวลาในหน้าตั้งค่า
+              </p>
+              <button
+                type="button"
+                onClick={handleDismissDictInfo}
+                className="kotoba-btn focus-ring text-xs font-medium bg-ai-600 hover:bg-ai-700 text-white rounded px-3 py-1"
+              >
+                รับทราบ
+              </button>
+            </div>
+          )}
+
+          {/* Stats Summary or Unavailable Neutral Message */}
+          {dictStats && !dictStats.available ? (
+            <p className="mt-3 text-xs text-ink-soft dark:text-ink-dark/60 rounded bg-surface dark:bg-surface-dark/70 border border-line/70 dark:border-line-dark px-3 py-2">
+              เบราว์เซอร์ไม่รองรับ IndexedDB สำหรับพจนานุกรมในเครื่อง ระบบจะใช้การแปลปกติแทน
+            </p>
+          ) : (
+            <div className="mt-3 grid grid-cols-3 gap-2">
+              <div className="rounded bg-surface dark:bg-surface-dark/70 border border-line/70 dark:border-line-dark px-2.5 py-2">
+                <p className="text-[11px] text-ink-soft dark:text-ink-dark/50">คำศัพท์ที่พร้อมใช้</p>
+                <p className="text-sm font-medium text-ink dark:text-ink-dark mt-0.5">
+                  {dictStats ? `${dictStats.totalEntries.toLocaleString()} คำ` : "—"}
+                </p>
+              </div>
+              <div className="rounded bg-surface dark:bg-surface-dark/70 border border-line/70 dark:border-line-dark px-2.5 py-2">
+                <p className="text-[11px] text-ink-soft dark:text-ink-dark/50">พื้นที่โดยประมาณ</p>
+                <p className="text-sm font-medium text-ink dark:text-ink-dark mt-0.5">
+                  {dictStats ? formatDictionaryBytes(dictStats.approxBytes) : "—"}
+                </p>
+              </div>
+              <div className="rounded bg-surface dark:bg-surface-dark/70 border border-line/70 dark:border-line-dark px-2.5 py-2">
+                <p className="text-[11px] text-ink-soft dark:text-ink-dark/50">ประหยัด API แล้ว</p>
+                <p className="text-sm font-medium text-ai-700 dark:text-ai-200 mt-0.5">
+                  {dictStats ? `${dictStats.totalHits.toLocaleString()} ครั้ง` : "—"}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Actions */}
+          <input
+            ref={dictImportFileInputRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={(e) => void handleImportDictFile(e)}
+            className="hidden"
+          />
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={dictImporting || (dictStats !== null && !dictStats.available)}
+              onClick={() => setDictManagerOpen(true)}
+              className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium text-ink dark:text-ink-dark border border-line dark:border-line-dark rounded px-3 py-1.5 hover:bg-surface dark:hover:bg-surface-dark disabled:opacity-50"
+            >
+              <BookOpen size={13} /> จัดการชุดพจนานุกรม
+            </button>
+            <button
+              type="button"
+              disabled={dictImporting || (dictStats !== null && !dictStats.available)}
+              onClick={() => dictImportFileInputRef.current?.click()}
+              className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium text-ink dark:text-ink-dark border border-line dark:border-line-dark rounded px-3 py-1.5 hover:bg-surface dark:hover:bg-surface-dark disabled:opacity-50"
+            >
+              {dictImporting ? (
+                <Loader2 size={13} className="animate-spin" />
+              ) : (
+                <Upload size={13} />
+              )}
+              นำเข้า Pack (.json)
+            </button>
+          </div>
+
+          {dictImporting && (
+            <div className="mt-3 rounded border border-ai-200 dark:border-ai-700/60 bg-ai-50/60 dark:bg-ai-700/15 px-3 py-2 text-xs text-ink dark:text-ink-dark flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5">
+                <Loader2 size={13} className="animate-spin text-ai-600 dark:text-ai-300" />
+                กำลังนำเข้าชุดพจนานุกรม...
+              </span>
+              {dictImportProgress && dictImportProgress.total > 0 && (
+                <span className="font-mono text-[11px] text-ink-soft dark:text-ink-dark/60">
+                  {dictImportProgress.written.toLocaleString()} /{" "}
+                  {dictImportProgress.total.toLocaleString()} คำ
+                </span>
+              )}
+            </div>
+          )}
+
+          {dictPendingCollision && (
+            <div className="kotoba-reveal mt-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs space-y-2">
+              <div className="flex items-start gap-2 text-ink dark:text-ink-dark">
+                <AlertTriangle size={14} className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <p>
+                  พบชุดพจนานุกรมรหัส <code className="font-mono">{dictPendingCollision.packId}</code>{" "}
+                  อยู่ในเครื่องแล้ว ต้องการแทนที่ด้วย “{dictPendingCollision.fileName}” (
+                  {dictPendingCollision.entryCount.toLocaleString()} คำ) หรือไม่?
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={dictImporting}
+                  onClick={() => void executeDictImport(dictPendingCollision.rawText, true)}
+                  className="kotoba-btn focus-ring text-xs font-medium bg-ai-600 hover:bg-ai-700 text-white rounded px-3 py-1 disabled:opacity-50"
+                >
+                  แทนที่ชุดเดิม
+                </button>
+                <button
+                  type="button"
+                  disabled={dictImporting}
+                  onClick={() => setDictPendingCollision(null)}
+                  className="kotoba-btn focus-ring text-xs text-ink-soft dark:text-ink-dark/70 rounded px-2 py-1"
+                >
+                  ยกเลิก
+                </button>
+              </div>
+            </div>
+          )}
+
+          {dictImportReport && (
+            <div
+              className={`kotoba-reveal mt-3 rounded border px-3 py-2 text-xs space-y-1 ${
+                dictImportReport.ok
+                  ? "border-emerald-500/40 bg-emerald-500/10 text-ink dark:text-ink-dark"
+                  : "border-vermilion/40 bg-vermilion/10 text-vermilion"
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <span className="font-medium">{dictImportReport.summaryText}</span>
+                <button
+                  type="button"
+                  onClick={() => setDictImportReport(null)}
+                  aria-label="ปิดรายงานการนำเข้า"
+                  className="kotoba-btn focus-ring p-0.5 rounded opacity-70 hover:opacity-100"
+                >
+                  <X size={12} />
+                </button>
+              </div>
+              {dictImportReport.errors.length > 0 && (
+                <ul className="list-disc pl-4 space-y-0.5 text-[11px] opacity-90">
+                  {dictImportReport.errors.map((err, idx) => (
+                    <li key={idx}>{err}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
+
+        <DictionaryManagerModal
+          open={dictManagerOpen}
+          onClose={() => setDictManagerOpen(false)}
+          onChanged={() => void refreshDictStats()}
+          dictionaryEnabled={dictEnabled}
+        />
+      </section>
+
+      <section>
+        <h2 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50 mb-3">
+          Data
+        </h2>
         {canClearOcrCache && (
           <div className="border border-line dark:border-line-dark rounded-lg p-4 mb-3">
             <p className="text-sm text-ink dark:text-ink-dark">

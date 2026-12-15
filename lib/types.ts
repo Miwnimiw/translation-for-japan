@@ -68,6 +68,7 @@ export interface SavedTextEntry {
   sourceLanguage: SourceLanguage;
   createdAt: string;
   updatedAt?: string;
+  savedFrom?: "dictionary";
 }
 
 export type ReviewStatus = "new" | "known";

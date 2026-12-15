@@ -34,7 +34,16 @@ import {
   getCachedTranslationAsync,
   setCachedTranslationAsync,
 } from "@/lib/translation-cache-db";
+import type { DictionaryHitMeta } from "@/lib/dictionary-types";
 import {
+  ensureStarterSeeded,
+  getDictionaryEnabled,
+  lookupLocalDictionaryAsync,
+  recordDictionaryHit,
+} from "@/lib/dictionary-db";
+import { buildDictionaryHitView } from "@/lib/dictionary-ui";
+import {
+  getLocalSourceLookupPolicy,
   resolveCacheWriteParams,
   resolveLocalTranslationLookupAsync,
   type LocalTranslationSource,
@@ -106,6 +115,7 @@ export default function OcrPage() {
   const [translateError, setTranslateError] = useState<string | null>(null);
   const [translationData, setTranslationData] = useState<TranslationData | null>(null);
   const [translationSource, setTranslationSource] = useState<LocalTranslationSource | null>(null);
+  const [dictionaryMeta, setDictionaryMeta] = useState<DictionaryHitMeta | null>(null);
   const [vocabResult, setVocabResult] = useState<TranslationResult | null>(null);
   const [savedCard, setSavedCard] = useState(false);
   const [savedTextFeedback, setSavedTextFeedback] = useState<
@@ -122,6 +132,13 @@ export default function OcrPage() {
   const [isElectron, setIsElectron] = useState(false);
   useEffect(() => {
     setIsElectron(!!window.electronAPI?.isElectron);
+    try {
+      if (getDictionaryEnabled()) {
+        void ensureStarterSeeded().catch(() => {});
+      }
+    } catch {
+      // Never throw or block rendering if storage/IndexedDB is unavailable.
+    }
   }, []);
 
   // -------------------------------------------------------------
@@ -345,6 +362,7 @@ export default function OcrPage() {
     setTranslateError(null);
     setTranslationData(null);
     setTranslationSource(null);
+    setDictionaryMeta(null);
     setVocabResult(null);
     setPendingDupCard(null);
     setSavedTextFeedback(null);
@@ -762,25 +780,47 @@ export default function OcrPage() {
     setSavedCard(false);
     setPendingDupCard(null);
     setVocabResult(null);
+    setDictionaryMeta(null);
 
-    if (!forceRefresh) {
+    // forceRefresh === true bypasses Saved Text, Cache v2, and Local Dictionary entirely
+    // so explicit escalation ("แปลละเอียดด้วย AI" / "แปลใหม่") always calls Gemini API.
+    const localLookupPolicy = getLocalSourceLookupPolicy({
+      forceRefresh,
+      context: requestParams.context,
+    });
+    if (!localLookupPolicy.skipAllLocalSources) {
       const localHit = await resolveLocalTranslationLookupAsync({
         params: requestParams,
-        savedTexts: getSavedTexts(),
+        savedTexts: localLookupPolicy.skipContextFreeSources ? [] : getSavedTexts(),
         getCachedAsync: getCachedTranslationAsync,
+        lookupDictionaryAsync: localLookupPolicy.skipContextFreeSources
+          ? undefined
+          : lookupLocalDictionaryAsync,
       });
       if (!isMountedRef.current || requestId !== directTranslateRequestIdRef.current) {
         return;
       }
       if (localHit) {
+        if (localHit.source === "dictionary") {
+          recordDictionaryHit();
+          lastDirectTranslateParamsRef.current = requestParams;
+          setTranslating(false);
+          setTranslationData(localHit.data);
+          setTranslationSource("dictionary");
+          setDictionaryMeta(localHit.dictionaryMeta ?? null);
+          setVocabResult(null);
+          return;
+        }
         lastDirectTranslateParamsRef.current = requestParams;
         setTranslating(false);
         setTranslationData(localHit.data);
         setTranslationSource(localHit.source);
+        setDictionaryMeta(null);
         return;
       }
       setTranslationData(null);
       setTranslationSource(null);
+      setDictionaryMeta(null);
     }
 
     const controller = new AbortController();
@@ -830,6 +870,7 @@ export default function OcrPage() {
       lastDirectTranslateParamsRef.current = cacheWriteParams;
       setTranslationData(parsedData.data);
       setTranslationSource(null);
+      setDictionaryMeta(null);
     } catch (err) {
       if (
         isAbortError(err, controller) ||
@@ -919,6 +960,7 @@ export default function OcrPage() {
       },
       sourceLanguage: translationData.sourceLanguage,
       createdAt: new Date().toISOString(),
+      ...(translationSource === "dictionary" ? { savedFrom: "dictionary" as const } : {}),
     };
 
     const res = saveSavedText(entry);
@@ -991,6 +1033,11 @@ export default function OcrPage() {
     setPendingDupCard(null);
     markOcrCardAdded();
   }
+
+  const dictView =
+    translationSource === "dictionary" && dictionaryMeta
+      ? buildDictionaryHitView(dictionaryMeta)
+      : null;
 
   return (
     <div className="max-w-3xl mx-auto px-5 sm:px-8 py-8 sm:py-10">
@@ -1368,9 +1415,24 @@ export default function OcrPage() {
               </span>
               {translationSource && (
                 <>
-                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30">
-                    {translationSource === "saved" ? "จากคลังที่บันทึกไว้" : "จากแคช (0 Token)"}
+                  <span
+                    className={
+                      translationSource === "dictionary"
+                        ? "inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/30"
+                        : "inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30"
+                    }
+                  >
+                    {translationSource === "dictionary"
+                      ? (dictView?.badgeText ?? "จากพจนานุกรมในเครื่อง (0 Token)")
+                      : translationSource === "saved"
+                        ? "จากคลังที่บันทึกไว้"
+                        : "จากแคช (0 Token)"}
                   </span>
+                  {dictView?.deinflectionPill && (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] border bg-indigo-500/5 text-indigo-700/90 dark:text-indigo-200/90 border-indigo-500/20">
+                      {dictView.deinflectionPill}
+                    </span>
+                  )}
                   <button
                     type="button"
                     disabled={translating}
@@ -1382,7 +1444,9 @@ export default function OcrPage() {
                     ) : (
                       <RotateCcw size={11} className="kotoba-icon-reset" />
                     )}
-                    แปลใหม่
+                    {translationSource === "dictionary"
+                      ? (dictView?.escalateLabel ?? "แปลละเอียดด้วย AI")
+                      : "แปลใหม่"}
                   </button>
                 </>
               )}
@@ -1405,6 +1469,11 @@ export default function OcrPage() {
               <p className="text-xl sm:text-2xl text-ink dark:text-ink-dark font-medium leading-relaxed">
                 {translationData.translatedText}
               </p>
+              {dictView?.coverageHint && (
+                <p className="mt-1.5 text-xs text-ink-soft dark:text-ink-dark/60">
+                  {dictView.coverageHint}
+                </p>
+              )}
             </div>
             <div className="pt-3 border-t border-line dark:border-line-dark flex flex-wrap gap-2">
               <button

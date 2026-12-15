@@ -113,7 +113,7 @@ export default function SavedTextPage() {
   }
 
   function saveEdit(id: string) {
-    updateSavedText(id, { originalText: editDraft });
+    updateSavedText(id, { originalText: editDraft, savedFrom: undefined });
     setEntries(getSavedTexts());
     setEditingId(null);
   }

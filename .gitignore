@@ -38,3 +38,8 @@ IndexedDB/
 profile-meta.json
 migration.json
 smoke-test.json
+
+# JMdict dictionary pipeline raw data, checkpoints, and outputs
+data-src/
+data-out/
+data-cache/

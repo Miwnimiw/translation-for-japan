@@ -24,6 +24,12 @@ import {
   validateSingleEntryV3,
 } from "../scripts/pipeline/pilot-v3.mjs";
 import { REQUIRED_ENDING_BY_KOTOBA_POS } from "../scripts/pipeline/shared.mjs";
+import {
+  collectFailuresFromCache,
+  getPacificDay,
+  mergeRetriedResultsIntoCache,
+  resolveThinkingOption,
+} from "../scripts/pipeline/translate-core.mjs";
 
 const require = createRequire(import.meta.url);
 const ts = require("typescript");
@@ -743,4 +749,66 @@ test("Shipped Starter Pack Integrity: 572 valid entries, 0 malformed readings/en
       );
     }
   }
+});
+
+// ─── 7. Phase 2 Runner Hardening Tests (Zero Network) ────────────────────────
+
+test("Phase 2 Runner: resolveThinkingOption omits thinkingConfig on unsupported models and enforces budget=0 on gemini-3.8-flash", () => {
+  const flash38 = resolveThinkingOption("gemini-3.8-flash", undefined);
+  assert.equal(flash38.thinkingBudget, 0);
+  assert.deepEqual(flash38.thinkingConfig, { thinkingBudget: 0 });
+  assert.equal(flash38.thinkingSlug, "budget0");
+
+  const lite = resolveThinkingOption("gemini-flash-lite-latest", undefined);
+  assert.equal(lite.thinkingBudget, null);
+  assert.equal(lite.thinkingConfig, undefined);
+  assert.equal(lite.thinkingSlug, "no-thinking");
+
+  // Even if someone passes --thinking-budget=0 for an unsupported model, omit thinkingConfig safely
+  const liteExplicitZero = resolveThinkingOption("gemini-flash-lite-latest", "0");
+  assert.equal(liteExplicitZero.thinkingConfig, undefined);
+});
+
+test("Phase 2 Runner: collectFailuresFromCache & mergeRetriedResultsIntoCache heal failures across batches without discarding cache", () => {
+  const k1 = "gemini-3.8-flash::pilot-v3::budget0::core-1::0::a..b";
+  const k2 = "gemini-3.8-flash::pilot-v3::budget0::core-1::1::c..d";
+  const cache = {
+    [k1]: {
+      acceptedById: { "1:猫:ねこ": { id: "1:猫:ねこ", meanings: ["แมว"] } },
+      failedById: { "2:犬:いぬ": { id: "2:犬:いぬ", term: "犬", reading: "いぬ", reasons: ["SCRIPT_LEAK(LATIN)"] } },
+    },
+    [k2]: {
+      acceptedById: { "3:鳥:とり": { id: "3:鳥:とり", meanings: ["นก"] } },
+      failedById: { "4:魚:さかな": { id: "4:魚:さかな", term: "魚", reading: "さかな", reasons: ["NUMBERED_PREFIX"] } },
+    },
+  };
+
+  const allFailures = collectFailuresFromCache(cache, [k1, k2]);
+  assert.equal(allFailures.length, 2);
+  assert.deepEqual(
+    allFailures.map((f) => [f.id, f.cacheKey]),
+    [
+      ["2:犬:いぬ", k1],
+      ["4:魚:さかな", k2],
+    ]
+  );
+
+  const healed = mergeRetriedResultsIntoCache(cache, allFailures, {
+    acceptedById: {
+      "2:犬:いぬ": { id: "2:犬:いぬ", meanings: ["สุนัข"] },
+    },
+    failedById: {
+      "4:魚:さかな": { id: "4:魚:さかな", term: "魚", reading: "さかな", reasons: ["NUMBERED_PREFIX"] },
+    },
+  });
+  assert.equal(healed, 1);
+  // Batch 1 & 2 existing accepted entries stay untouched; 2:犬 healed; 4:魚 still tracked in k2
+  assert.deepEqual(cache[k1].acceptedById["1:猫:ねこ"].meanings, ["แมว"]);
+  assert.deepEqual(cache[k1].acceptedById["2:犬:いぬ"].meanings, ["สุนัข"]);
+  assert.equal(Object.keys(cache[k1].failedById).length, 0);
+  assert.equal(collectFailuresFromCache(cache, [k1, k2]).length, 1);
+
+  // Pacific day formatter sanity check (America/Los_Angeles lags ICT by 15 hours in winter)
+  assert.equal(getPacificDay(new Date("2026-12-16T03:16:00Z")), "2026-12-15");
+  assert.equal(getPacificDay(new Date("2026-12-16T08:01:00Z")), "2026-12-16");
 });

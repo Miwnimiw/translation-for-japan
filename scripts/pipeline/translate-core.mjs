@@ -29,7 +29,7 @@ const outputPath = path.join(outputDir, `kotoba-jmdict-${poolKey}-th-v16.json`);
 const quotaStatePath = path.join(DATA_CACHE_DIR, `translate-${safeSlug(model)}-quota.json`);
 const pacificDay = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 const quotaState = fs.existsSync(quotaStatePath) ? JSON.parse(fs.readFileSync(quotaStatePath, "utf8")) : {};
-if (quotaState.day !== pacificDay) { quotaState.day = pacificDay; quotaState.reservedCalls = 0; }
+if (quotaState.day !== pacificDay) { quotaState.day = pacificDay; quotaState.reservedCalls = 0; quotaState.exhausted = false; }
 const DAILY_CALL_BUDGET = 18;
 const RESERVE_PER_BATCH = 3;
 const cache = fs.existsSync(cachePath) ? JSON.parse(fs.readFileSync(cachePath, "utf8")) : {};
@@ -53,6 +53,7 @@ async function main() {
   const cachedCount = cacheKeys.filter((key) => cache[key]).length;
   console.log(`[translate] pool=${poolKey} entries=${entries.length} batches=${batches.length} model=${model} thinkingBudget=0 cached=${cachedCount}`);
   if (isDryRun) return;
+  if (quotaState.exhausted) { console.log("[translate] Gemini quota was exhausted for this Pacific day; resume after the reset."); return; }
   if (!apiKey) throw new Error("Missing PIPELINE_GEMINI_API_KEY or GEMINI_API_KEY in environment/.env.local");
 
   for (let i = 0; i < batches.length; i++) {
@@ -85,6 +86,8 @@ async function main() {
     } catch (error) {
       saveCache();
       if (error instanceof QuotaExhaustedError) {
+        quotaState.exhausted = true;
+        saveQuotaState();
         console.error(`[translate] quota reached at batch ${i + 1}; cached completed batches are resumable. ${error.message}`);
         process.exitCode = 2;
         return;

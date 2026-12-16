@@ -97,8 +97,14 @@ export type DictionaryPackImportResult =
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 let cachedPackMetas: Map<string, DictionaryPackMeta> | null = null;
+let packMetaGeneration = 0;
 let seedCheckDone = false;
 let seedInFlightPromise: Promise<boolean> | null = null;
+
+function invalidatePackMetaCache(): void {
+  cachedPackMetas = null;
+  packMetaGeneration += 1;
+}
 
 // Debounced hit telemetry state (Amendment F: explicit recording only)
 let pendingHits = 0;
@@ -190,7 +196,7 @@ function openDictionaryDb(): Promise<IDBDatabase> {
         db.onversionchange = () => {
           db.close();
           dbPromise = null;
-          cachedPackMetas = null;
+          invalidatePackMetaCache();
           seedCheckDone = false;
         };
         resolve(db);
@@ -212,6 +218,7 @@ function openDictionaryDb(): Promise<IDBDatabase> {
 
 async function readAllPackMetas(db: IDBDatabase): Promise<Map<string, DictionaryPackMeta>> {
   if (cachedPackMetas) return cachedPackMetas;
+  const gen = packMetaGeneration;
   const map = await new Promise<Map<string, DictionaryPackMeta>>((resolve) => {
     const out = new Map<string, DictionaryPackMeta>();
     try {
@@ -231,7 +238,9 @@ async function readAllPackMetas(db: IDBDatabase): Promise<Map<string, Dictionary
       resolve(out);
     }
   });
-  cachedPackMetas = map;
+  if (gen === packMetaGeneration) {
+    cachedPackMetas = map;
+  }
   return map;
 }
 
@@ -383,7 +392,7 @@ export async function importDictionaryPack(
         tx.onerror = () => reject(tx.error ?? new Error("Failed to clear old pack metadata"));
         tx.onabort = () => reject(tx.error ?? new Error("Aborted clearing old pack metadata"));
       });
-      cachedPackMetas = null;
+      invalidatePackMetaCache();
     }
 
     // Chunked write: 250 records per readwrite transaction, yielding a macrotask between chunks.
@@ -428,7 +437,7 @@ export async function importDictionaryPack(
       tx.onabort = () => reject(tx.error ?? new Error("Aborted writing pack metadata"));
     });
 
-    cachedPackMetas = null;
+    invalidatePackMetaCache();
     return {
       ok: true,
       meta: packMeta,
@@ -451,7 +460,7 @@ export async function importDictionaryPack(
     } catch {
       /* best-effort rollback */
     }
-    cachedPackMetas = null;
+    invalidatePackMetaCache();
     return { ok: false, error: "นำเข้าชุดพจนานุกรมไม่สำเร็จ (ยกเลิกข้อมูลบางส่วนแล้ว)" };
   }
 }
@@ -489,7 +498,7 @@ export async function setDictionaryPackEnabled(
       tx.onerror = () => reject(tx.error ?? new Error("Failed to toggle pack"));
       tx.onabort = () => reject(tx.error ?? new Error("Aborted toggling pack"));
     });
-    cachedPackMetas = null;
+    invalidatePackMetaCache();
     return true;
   } catch {
     return false;
@@ -508,7 +517,7 @@ export async function deleteDictionaryPack(packId: string): Promise<boolean> {
       tx.onerror = () => reject(tx.error ?? new Error("Failed to delete pack metadata"));
       tx.onabort = () => reject(tx.error ?? new Error("Aborted deleting pack metadata"));
     });
-    cachedPackMetas = null;
+    invalidatePackMetaCache();
     return true;
   } catch {
     return false;

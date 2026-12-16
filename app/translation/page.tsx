@@ -368,14 +368,18 @@ export default function TranslationPage() {
         return;
       }
 
-      const body = await res.json();
+      const body = await res.json().catch(() => null);
       if (controller.signal.aborted) {
         return;
       }
 
       if (!res.ok || !body?.success) {
         const errorMsg =
-          body?.error?.message || body?.error || "ไม่สามารถแปลข้อความได้ กรุณาลองใหม่อีกครั้ง";
+          body?.error?.message ||
+          (typeof body?.error === "string" ? body.error : null) ||
+          (res.status === 429
+            ? "โควตาการเรียกใช้ Gemini API เต็มชั่วคราว กรุณารอสักครู่ (พจนานุกรมในเครื่องยังใช้งานได้)"
+            : "ไม่สามารถแปลข้อความได้ กรุณาลองใหม่อีกครั้ง");
         throw new Error(errorMsg);
       }
 
@@ -407,7 +411,14 @@ export default function TranslationPage() {
       ) {
         return;
       }
-      setError(err instanceof Error ? err.message : "เกิดข้อผิดพลาดที่ไม่ทราบสาเหตุ");
+      const msg = err instanceof Error ? err.message : "";
+      if (err instanceof TypeError || /failed to fetch|networkerror/i.test(msg)) {
+        setError(
+          "ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ AI ได้ในขณะนี้ (ออฟไลน์หรือเครือข่ายขัดข้อง) — พจนานุกรมในเครื่องยังใช้งานได้ตามปกติ"
+        );
+      } else {
+        setError(msg || "เกิดข้อผิดพลาดที่ไม่ทราบสาเหตุ");
+      }
     } finally {
       if (translateRequestIdRef.current === requestId) {
         translateAbortControllerRef.current = null;

@@ -79,7 +79,7 @@ export default function TranslationPage() {
 
   // Session-only 3-sentence context ring buffer (never persisted to localStorage)
   const [sessionContext, setSessionContext] = useState<string[]>([]);
-  const [contextMode, setContextMode] = useState(true);
+  const [contextMode, setContextMode] = useState(false);
 
   // Phase 1 Translation Data
   const [translation, setTranslation] = useState<TranslationData | null>(null);

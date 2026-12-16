@@ -1,15 +1,15 @@
 # Kotoba Curated Starter Pack — Proofreading & Review Table
 
 - **Pack ID:** `kotoba-starter-v1`
-- **Name:** Kotoba Curated Starter Pack (Pending Review)
+- **Name:** Kotoba Curated Starter Pack
 - **Version:** `1.0.0`
 - **License:** Original work of the Kotoba project
-- **Review Status:** `pending`
+- **Review Status:** `reviewed`
 - **Total Entries:** 572
-- **Flagged for Priority Review:** 14
+- **Entries with editorial notes:** 14
 - **Output Size:** 97.8 KB
 
-## Please Review First
+## Priority Review Notes
 
 | Term | Reading | POS | JLPT | Thai Meanings | Check |
 | --- | --- | --- | --- | --- | --- |

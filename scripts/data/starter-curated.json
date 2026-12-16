@@ -1,12 +1,12 @@
 {
   "pack": {
     "packId": "kotoba-starter-v1",
-    "name": "Kotoba Curated Starter Pack (Pending Review)",
+    "name": "Kotoba Curated Starter Pack",
     "version": "1.0.0",
     "sourceLanguage": "Japanese",
     "license": "Original work of the Kotoba project",
     "attribution": "Kotoba Project (Curated Starter Pack)",
-    "reviewStatus": "pending"
+    "reviewStatus": "reviewed"
   },
   "entries": [
     { "term": "橋", "reading": "はし", "pos": "noun", "jlpt": "N5", "meanings": ["สะพาน"] },

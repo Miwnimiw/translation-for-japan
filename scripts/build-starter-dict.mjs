@@ -316,10 +316,10 @@ export function buildStarterPackOutputs(curatedSource) {
     `- **License:** ${packFile.pack.license}`,
     `- **Review Status:** \`${packFile.pack.reviewStatus}\``,
     `- **Total Entries:** ${normalizedRows.length}`,
-    `- **Flagged for Priority Review:** ${flaggedRows.length}`,
+    `- **Entries with editorial notes:** ${flaggedRows.length}`,
     `- **Output Size:** ${(byteSize / 1024).toFixed(1)} KB`,
     "",
-    "## Please Review First",
+    "## Priority Review Notes",
     "",
   ];
 
@@ -372,7 +372,7 @@ function main() {
   fs.writeFileSync(REVIEW_OUT_PATH, built.reviewMarkdown, "utf-8");
 
   console.log(
-    `[dict:build] wrote ${built.entryCount} entries (${(built.byteSize / 1024).toFixed(1)} KB, ${built.flaggedCount} flagged for review)`
+    `[dict:build] wrote ${built.entryCount} entries (${(built.byteSize / 1024).toFixed(1)} KB, ${built.flaggedCount} with editorial notes)`
   );
   console.log(`[dict:build] pack:   ${path.relative(ROOT_DIR, PACK_OUT_PATH)}`);
   console.log(`[dict:build] review: ${path.relative(ROOT_DIR, REVIEW_OUT_PATH)}`);

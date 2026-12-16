@@ -7,7 +7,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
 import {
-  BLENDED_NF_CAP,
+  BLENDED_PRIORITY_CAPS,
   collisionReason,
   compareBlendedScores,
   compareCollisionCandidates,
@@ -327,8 +327,8 @@ test("Pipeline POS: base nouns, adjectives, new v16 POS tags, and unmapped tags 
 
 // ─── 2. Blended Frequency Ranking & Collision Policy Tests ───────────────────
 
-test("Pipeline Ranking: blended effectiveBand caps ichi1/spec1/gai1 at BLENDED_NF_CAP and orders deterministically", () => {
-  assert.equal(BLENDED_NF_CAP, 12);
+test("Pipeline Ranking: separate spec1/ichi1/gai1 caps and deterministic ordering", () => {
+  assert.deepEqual(BLENDED_PRIORITY_CAPS, { spec1: 2, ichi1: 4, gai1: 12 });
 
   const nf03 = computeBlendedRankScore(["news1", "nf03"], 1200000);
   const ichiNf25 = computeBlendedRankScore(["ichi1", "news2", "nf25"], 1358280);
@@ -339,8 +339,8 @@ test("Pipeline Ranking: blended effectiveBand caps ichi1/spec1/gai1 at BLENDED_N
   const unranked = computeBlendedRankScore([], 1500020);
 
   assert.equal(nf03.effectiveBand, 3);
-  assert.equal(ichiNf25.effectiveBand, 12);
-  assert.equal(specNoNf.effectiveBand, 12);
+  assert.equal(ichiNf25.effectiveBand, 4);
+  assert.equal(specNoNf.effectiveBand, 2);
   assert.equal(gaiNoNf.effectiveBand, 12);
   assert.equal(newsOnlyNf20.effectiveBand, 20);
   assert.equal(tier2NoNf.effectiveBand, 99);
@@ -351,7 +351,7 @@ test("Pipeline Ranking: blended effectiveBand caps ichi1/spec1/gai1 at BLENDED_N
   );
   assert.deepEqual(
     ordered.map((x) => x.numericId),
-    [1200000, 1358280, 1000420, 1089620, 1500000, 1500010, 1500020]
+    [1000420, 1200000, 1358280, 1089620, 1500000, 1500010, 1500020]
   );
 });
 

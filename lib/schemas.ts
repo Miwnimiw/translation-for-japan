@@ -24,6 +24,9 @@ export const VOCABULARY_LENGTH_ERROR_MESSAGE =
  * Supports both new standard contract (sourceLanguage, targetLanguage, task, context)
  * and backward-compatible legacy payload (language).
  */
+export const TranslationProviderEnum = z.enum(["gemini", "local"]);
+export const LocalAiRequestConfigSchema = z.object({ baseUrl: z.string().trim().min(1), model: z.string().trim().min(1).max(200) });
+
 export const TranslationRequestSchema = z
   .object({
     text: z
@@ -34,6 +37,8 @@ export const TranslationRequestSchema = z
         MAX_TRANSLATION_TEXT_LENGTH,
         `ข้อความยาวเกินไป (สูงสุด ${MAX_TRANSLATION_TEXT_LENGTH} ตัวอักษร)`
       ),
+    provider: TranslationProviderEnum.default("gemini"),
+    localConfig: LocalAiRequestConfigSchema.optional(),
     sourceLanguage: SourceLanguageChoiceEnum.optional(),
     language: SourceLanguageChoiceEnum.optional(),
     targetLanguage: TargetLanguageEnum.optional().default("Thai"),
@@ -44,6 +49,9 @@ export const TranslationRequestSchema = z
       .optional(),
   })
   .superRefine((val, ctx) => {
+    if (val.provider === "local" && !val.localConfig) {
+      ctx.addIssue({ code: "custom", path: ["localConfig"], message: "กรุณาระบุการตั้งค่า Local AI" });
+    }
     const effectiveTask = val.task ?? "translation";
     if (effectiveTask === "vocabulary" && val.text.length > MAX_VOCABULARY_TEXT_LENGTH) {
       ctx.addIssue({
@@ -54,6 +62,8 @@ export const TranslationRequestSchema = z
     }
   })
   .transform((val) => ({
+    provider: val.provider,
+    localConfig: val.localConfig,
     text: val.text,
     sourceLanguage: (val.sourceLanguage ?? val.language ?? "auto") as SourceLanguageChoiceType,
     targetLanguage: val.targetLanguage,
@@ -146,6 +156,8 @@ export type TranslationData = z.infer<typeof TranslationDataSchema>;
 export const TranslationSuccessResponseSchema = z.object({
   success: z.literal(true),
   data: TranslationDataSchema,
+  provider: TranslationProviderEnum.optional(),
+  modelUsed: z.string().optional(),
   // backward-compatibility field for older components expecting { result }
   result: z.unknown().optional(),
 });

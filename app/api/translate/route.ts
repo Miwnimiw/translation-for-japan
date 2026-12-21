@@ -12,6 +12,8 @@ import {
   TranslationSuccessResponse,
 } from "@/lib/schemas";
 
+import { classifyLocalLlmError, translateCoreLocal, translateVocabularyLocal } from "@/lib/local-llm";
+
 export const runtime = "nodejs";
 
 type TranslateRouteErrorBody = TranslationErrorResponse & {
@@ -52,7 +54,83 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(errorResponse, { status: 400 });
   }
 
-  const { text, sourceLanguage, targetLanguage, task, context } = parseResult.data;
+  const { text, sourceLanguage, targetLanguage, task, context, provider, localConfig } = parseResult.data;
+
+  if (provider === "local") {
+    if (!localConfig) {
+      const errorResponse: TranslationErrorResponse = {
+        success: false,
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "กรุณาระบุการตั้งค่า Local AI",
+        },
+      };
+      return NextResponse.json(errorResponse, { status: 400 });
+    }
+    try {
+      if (task === "vocabulary") {
+        const vocabResult = await translateVocabularyLocal(text, sourceLanguage, localConfig, {
+          signal: req.signal,
+        });
+        const successResponse: TranslationSuccessResponse = {
+          success: true,
+          provider: "local",
+          modelUsed: localConfig.model,
+          data: {
+            originalText: vocabResult.word || text,
+            reading: vocabResult.reading ?? null,
+            translatedText: vocabResult.meaning.join(", "),
+            sourceLanguage: vocabResult.sourceLanguage,
+            targetLanguage,
+            vocabularyDetails: vocabResult,
+          },
+          result: vocabResult,
+        };
+        return NextResponse.json(successResponse);
+      }
+      const translationOutput = await translateCoreLocal(
+        text,
+        sourceLanguage,
+        targetLanguage,
+        localConfig,
+        { signal: req.signal, context }
+      );
+      const successResponse: TranslationSuccessResponse = {
+        success: true,
+        provider: "local",
+        modelUsed: localConfig.model,
+        data: {
+          originalText: translationOutput.originalText,
+          reading: translationOutput.reading ?? null,
+          translatedText: translationOutput.translatedText,
+          sourceLanguage: translationOutput.sourceLanguage,
+          targetLanguage: translationOutput.targetLanguage,
+        },
+        result: {
+          sourceLanguage: translationOutput.sourceLanguage,
+          word: translationOutput.originalText,
+          reading: translationOutput.reading ?? null,
+          meaning: [translationOutput.translatedText],
+          explanation: "",
+          examples: [],
+          relatedWords: [],
+        },
+      };
+      return NextResponse.json(successResponse);
+    } catch (err) {
+      const failure = classifyLocalLlmError(err);
+      const errorResponse: TranslationErrorResponse = {
+        success: false,
+        error: {
+          code: req.signal.aborted ? "LOCAL_AI_ABORTED" : failure.code,
+          message: req.signal.aborted ? "คำขอถูกยกเลิกแล้ว" : failure.userMessage,
+        },
+      };
+      return NextResponse.json(errorResponse, {
+        status: req.signal.aborted ? 499 : failure.httpStatus,
+      });
+    }
+  }
 
   try {
     if (task === "vocabulary") {

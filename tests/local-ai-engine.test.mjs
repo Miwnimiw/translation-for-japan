@@ -726,3 +726,123 @@ test("shouldShowLocalAiHardwareWarning & Local AI cache-key helpers isolate mode
   assert.notEqual(geminiKey, localKey);
   assert.ok(localKey.includes("local:gemma3:12b"));
 });
+
+function loadRouteForContract(relPath, dependencies) {
+  const source = fs.readFileSync(path.resolve(relPath), "utf8");
+  const output = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+  const mod = { exports: {} };
+  vm.runInNewContext(output, {
+    module: mod,
+    exports: mod.exports,
+    require: (name) => {
+      if (Object.prototype.hasOwnProperty.call(dependencies, name)) return dependencies[name];
+      throw new Error("Unexpected route dependency: " + name);
+    },
+  });
+  return mod.exports;
+}
+
+test("translation schema defaults to Gemini and requires a complete local configuration", () => {
+  const { TranslationRequestSchema, TranslationSuccessResponseSchema } = loadTsModule("lib/schemas.ts");
+  assert.equal(TranslationRequestSchema.parse({ text: "猫" }).provider, "gemini");
+  assert.equal(TranslationRequestSchema.safeParse({ text: "猫", provider: "local" }).success, false);
+  assert.equal(TranslationRequestSchema.safeParse({ text: "猫", provider: "local", localConfig: { baseUrl: "http://localhost:1234", model: " " } }).success, false);
+  assert.equal(TranslationRequestSchema.parse({ text: "猫", provider: "local", localConfig: { baseUrl: "http://localhost:1234", model: " test " } }).localConfig.model, "test");
+  const data = { originalText: "猫", translatedText: "แมว", sourceLanguage: "Japanese", targetLanguage: "Thai" };
+  assert.equal(TranslationSuccessResponseSchema.safeParse({ success: true, data }).success, true);
+  assert.equal(TranslationSuccessResponseSchema.safeParse({ success: true, data, provider: "local", modelUsed: "test" }).success, true);
+});
+
+test("translate route dispatches local requests without calling Gemini and preserves legacy default", async () => {
+  const schemas = loadTsModule("lib/schemas.ts");
+  const local = loadTsModule("lib/local-llm.ts");
+  const calls = [];
+  let failLocalWith = null;
+  const data = { originalText: "猫", reading: "ねこ", translatedText: "แมว", sourceLanguage: "Japanese", targetLanguage: "Thai" };
+  const vocab = {
+    word: "猫",
+    reading: "ねこ",
+    sourceLanguage: "Japanese",
+    meaning: ["แมว"],
+    explanation: "",
+    relatedWords: [],
+    examples: [],
+  };
+  const route = loadRouteForContract("app/api/translate/route.ts", {
+    "next/server": { NextResponse: { json: (body, options) => ({ body, status: options?.status ?? 200 }) } },
+    "@/lib/schemas": schemas,
+    "@/lib/gemini": {
+      recordRequestValidationFailure() {},
+      translateCore: async () => { calls.push("gemini"); return data; },
+      translateText: async () => { calls.push("gemini-vocab"); return vocab; },
+    },
+    "@/lib/local-llm": {
+      classifyLocalLlmError: local.classifyLocalLlmError,
+      translateCoreLocal: async () => {
+        calls.push("local");
+        if (failLocalWith) throw failLocalWith;
+        return data;
+      },
+      translateVocabularyLocal: async () => { calls.push("local-vocab"); return vocab; },
+    },
+  });
+  const request = (body, signal = new AbortController().signal) => ({ json: async () => body, signal });
+  const config = { baseUrl: "http://localhost:1234", model: "test" };
+  const translated = await route.POST(request({ text: "猫", provider: "local", localConfig: config }));
+  assert.equal(schemas.TranslationSuccessResponseSchema.safeParse(translated.body).success, true);
+  assert.equal(translated.body.provider, "local");
+  assert.equal(translated.body.modelUsed, "test");
+  assert.equal(translated.body.data.translatedText, "แมว");
+  const analyzed = await route.POST(request({ text: "猫", task: "vocabulary", provider: "local", localConfig: config }));
+  assert.equal(schemas.TranslationSuccessResponseSchema.safeParse(analyzed.body).success, true);
+  assert.equal(analyzed.body.data.vocabularyDetails.word, "猫");
+  const invalid = await route.POST(request({ text: "猫", provider: "local" }));
+  assert.equal(invalid.status, 400);
+
+  // Local AI errors return structured Thai error and NEVER fall back to Gemini
+  failLocalWith = new local.LocalLlmError("LOCAL_AI_OFFLINE");
+  const offlineRes = await route.POST(request({ text: "猫", provider: "local", localConfig: config }));
+  assert.equal(offlineRes.status, 503);
+  assert.equal(offlineRes.body.success, false);
+  assert.equal(offlineRes.body.error.code, "LOCAL_AI_OFFLINE");
+  assert.ok(offlineRes.body.error.message.includes("Local AI"));
+
+  const abortedController = new AbortController();
+  abortedController.abort();
+  const abortedRes = await route.POST(
+    request({ text: "猫", provider: "local", localConfig: config }, abortedController.signal)
+  );
+  assert.equal(abortedRes.status, 499);
+  assert.equal(abortedRes.body.error.code, "LOCAL_AI_ABORTED");
+  failLocalWith = null;
+
+  await route.POST(request({ text: "猫", language: "Japanese" }));
+  assert.deepEqual(calls, ["local", "local-vocab", "local", "local", "gemini"]);
+});
+
+test("local AI status validates loopback before probing and returns structured errors", async () => {
+  const local = loadTsModule("lib/local-llm.ts");
+  let probes = 0;
+  const route = loadRouteForContract("app/api/local-llm/status/route.ts", {
+    "next/server": { NextResponse: { json: (body, options) => ({ body, status: options?.status ?? 200 }) } },
+    "@/lib/local-llm": {
+      ...local,
+      listLocalModels: async (_url, options) => {
+        probes++;
+        assert.equal(options.timeoutMs, 4000);
+        return ["test"];
+      },
+    },
+  });
+  const request = (body) => ({ json: async () => body, signal: new AbortController().signal });
+  const invalid = await route.POST(request({ baseUrl: "http://example.com:1234" }));
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.body.error.code, "LOCAL_AI_INVALID_URL");
+  assert.equal(probes, 0);
+  const valid = await route.POST(request({ baseUrl: "http://localhost:1234/" }));
+  assert.equal(valid.body.ok, true);
+  assert.equal(valid.body.baseUrl, "http://localhost:1234");
+  assert.equal(probes, 1);
+});

@@ -846,3 +846,150 @@ test("local AI status validates loopback before probing and returns structured e
   assert.equal(valid.body.baseUrl, "http://localhost:1234");
   assert.equal(probes, 1);
 });
+
+// ─── 6. Stage C Frontend Routing, Cache Asymmetry & Badge Helpers ────────────
+
+test("resolveLocalAiRouting enforces strict Zero-Token defaults, asymmetric Cache v2 probe order, and explicit Gemini escalation", () => {
+  const localUi = loadTsModule("lib/local-ai-ui.ts");
+
+  const baseSettings = {
+    enabled: false,
+    preset: "ollama",
+    baseUrl: "http://127.0.0.1:11434",
+    model: "gemma3:12b",
+    fallbackToGemini: false,
+    warningAcknowledged: true,
+  };
+
+  // 1. Local AI OFF -> Gemini only, never probes local cache
+  assert.deepEqual(toHostRealm(localUi.resolveLocalAiRouting(baseSettings)), {
+    provider: "gemini",
+    cacheProbeModels: [""],
+    cacheWriteModel: "",
+    fallbackToGemini: false,
+    missingModelError: null,
+  });
+
+  // 2. Local AI ON + model set + fallback OFF -> probes Gemini cache first, then local cache; writes local:<model>
+  assert.deepEqual(
+    toHostRealm(localUi.resolveLocalAiRouting({ ...baseSettings, enabled: true })),
+    {
+      provider: "local",
+      localConfig: { baseUrl: "http://127.0.0.1:11434", model: "gemma3:12b" },
+      cacheProbeModels: ["", "local:gemma3:12b"],
+      cacheWriteModel: "local:gemma3:12b",
+      fallbackToGemini: false,
+      missingModelError: null,
+    }
+  );
+
+  // 3. Local AI ON + fallback ON -> enables automatic Gemini fallback
+  const withFallback = localUi.resolveLocalAiRouting({
+    ...baseSettings,
+    enabled: true,
+    fallbackToGemini: true,
+  });
+  assert.equal(withFallback.provider, "local");
+  assert.equal(withFallback.fallbackToGemini, true);
+
+  // 4. Local AI ON + missing model + fallback OFF -> blocks silent Gemini spend with Thai error
+  const missingStrict = localUi.resolveLocalAiRouting({
+    ...baseSettings,
+    enabled: true,
+    model: "   ",
+    fallbackToGemini: false,
+  });
+  assert.equal(missingStrict.provider, "local");
+  assert.equal(missingStrict.fallbackToGemini, false);
+  assert.ok(typeof missingStrict.missingModelError === "string" && missingStrict.missingModelError.includes("Settings"));
+
+  // 5. Local AI ON + missing model + fallback ON -> transparently routes to Gemini
+  const missingFallback = localUi.resolveLocalAiRouting({
+    ...baseSettings,
+    enabled: true,
+    model: "",
+    fallbackToGemini: true,
+  });
+  assert.equal(missingFallback.provider, "gemini");
+  assert.equal(missingFallback.missingModelError, null);
+
+  // 6. Explicit Gemini escalation always bypasses Local AI even when ON
+  assert.deepEqual(
+    toHostRealm(
+      localUi.resolveLocalAiRouting(
+        { ...baseSettings, enabled: true, fallbackToGemini: true },
+        { forceProvider: "gemini" }
+      )
+    ),
+    {
+      provider: "gemini",
+      cacheProbeModels: [""],
+      cacheWriteModel: "",
+      fallbackToGemini: false,
+      missingModelError: null,
+    }
+  );
+});
+
+test("Stage C UI helpers format badges, extract cache model tags, build payloads, and wire both /translation and /ocr", () => {
+  const localUi = loadTsModule("lib/local-ai-ui.ts");
+
+  assert.equal(localUi.buildLocalAiBadgeText("gemma3:12b"), "จาก AI ในเครื่อง (0 Token) · gemma3:12b");
+  assert.equal(localUi.buildLocalAiBadgeText(""), "จาก AI ในเครื่อง (0 Token)");
+  assert.equal(
+    localUi.buildLocalAiBadgeText("qwen2.5:7b", { fromCache: true }),
+    "จากแคช AI ในเครื่อง (0 Token) · qwen2.5:7b"
+  );
+  assert.equal(localUi.extractModelFromCacheKey("local:gemma3:12b"), "gemma3:12b");
+  assert.equal(localUi.extractModelFromCacheKey(""), null);
+  assert.equal(localUi.extractModelFromCacheKey("gemini-3.8-flash"), null);
+
+  const localBody = toHostRealm(
+    localUi.buildTranslateRequestPayload({
+      text: "今日は雨です",
+      sourceLanguage: "Japanese",
+      targetLanguage: "Thai",
+      task: "translation",
+      context: ["昨日は晴れでした"],
+      provider: "local",
+      localConfig: { baseUrl: "http://127.0.0.1:11434", model: "gemma3:12b" },
+    })
+  );
+  assert.deepEqual(localBody, {
+    text: "今日は雨です",
+    sourceLanguage: "Japanese",
+    targetLanguage: "Thai",
+    task: "translation",
+    context: ["昨日は晴れでした"],
+    provider: "local",
+    localConfig: { baseUrl: "http://127.0.0.1:11434", model: "gemma3:12b" },
+  });
+
+  const geminiBody = toHostRealm(
+    localUi.buildTranslateRequestPayload({
+      text: "今日は雨です",
+      sourceLanguage: "Japanese",
+      task: "translation",
+      context: [],
+      provider: "gemini",
+    })
+  );
+  assert.deepEqual(geminiBody, {
+    text: "今日は雨です",
+    sourceLanguage: "Japanese",
+    targetLanguage: "Thai",
+    task: "translation",
+  });
+
+  // Guard: both pages consume resolveLocalAiRouting and support explicit Gemini escalation
+  const translationSrc = fs.readFileSync(path.resolve("app/translation/page.tsx"), "utf-8");
+  const ocrSrc = fs.readFileSync(path.resolve("app/ocr/page.tsx"), "utf-8");
+  for (const [label, src] of [
+    ["app/translation/page.tsx", translationSrc],
+    ["app/ocr/page.tsx", ocrSrc],
+  ]) {
+    assert.ok(src.includes("resolveLocalAiRouting("), `${label} must call resolveLocalAiRouting`);
+    assert.ok(src.includes('forceProvider: "gemini"'), `${label} must support explicit Gemini escalation`);
+    assert.ok(src.includes("buildTranslateRequestPayload("), `${label} must use buildTranslateRequestPayload`);
+  }
+});

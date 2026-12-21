@@ -52,8 +52,19 @@ import {
   getLocalSourceLookupPolicy,
   resolveCacheWriteParams,
   resolveLocalTranslationLookupAsync,
-  type LocalTranslationSource,
 } from "@/lib/translation-lookup";
+import { getLocalAiSettings } from "@/lib/local-ai-settings";
+import {
+  LOCAL_AI_ESCALATE_GEMINI_LABEL,
+  LOCAL_AI_RETRY_GEMINI_LABEL,
+  LOCAL_AI_RETRY_VOCAB_GEMINI_LABEL,
+  buildLocalAiBadgeText,
+  buildTranslateRequestPayload,
+  extractModelFromCacheKey,
+  resolveLocalAiRouting,
+  type RequestedTranslationProvider,
+  type TranslationDisplaySource,
+} from "@/lib/local-ai-ui";
 import { generateId } from "@/lib/id";
 import {
   MAX_CONTEXT_SENTENCE_LENGTH,
@@ -83,7 +94,11 @@ export default function TranslationPage() {
 
   // Phase 1 Translation Data
   const [translation, setTranslation] = useState<TranslationData | null>(null);
-  const [translationSource, setTranslationSource] = useState<LocalTranslationSource | null>(null);
+  const [translationSource, setTranslationSource] = useState<TranslationDisplaySource | null>(null);
+  const [localAiModel, setLocalAiModel] = useState<string | null>(null);
+  const [loadingProvider, setLoadingProvider] = useState<RequestedTranslationProvider | null>(null);
+  const [retryGeminiParams, setRetryGeminiParams] = useState<TranslationCacheKeyParams | null>(null);
+  const [retryVocabWithGemini, setRetryVocabWithGemini] = useState(false);
   const [dictionaryMeta, setDictionaryMeta] = useState<DictionaryHitMeta | null>(null);
 
   // Phase 2 Vocabulary Explanation (optional deep dive)
@@ -251,7 +266,11 @@ export default function TranslationPage() {
   async function runTranslate(
     input: string,
     forcedLang?: LangChoice,
-    options?: { forceRefresh?: boolean; capturedParams?: TranslationCacheKeyParams }
+    options?: {
+      forceRefresh?: boolean;
+      forceProvider?: "gemini";
+      capturedParams?: TranslationCacheKeyParams;
+    }
   ) {
     const forceRefresh = Boolean(options?.forceRefresh);
     const trimmed = (options?.capturedParams?.text ?? input).trim();
@@ -273,6 +292,9 @@ export default function TranslationPage() {
     setPendingDupCard(null);
     setVocabSuccessTick(0);
     setDictionaryMeta(null);
+    setLocalAiModel(null);
+    setRetryGeminiParams(null);
+    setRetryVocabWithGemini(false);
 
     const normalizedTrimmed = normalizeLookupText(trimmed);
     const activeContext = options?.capturedParams
@@ -285,7 +307,7 @@ export default function TranslationPage() {
 
     // Capture cache key params once before lookup/request for race safety.
     const requestParams: TranslationCacheKeyParams = options?.capturedParams
-      ? { ...options.capturedParams, context: activeContext }
+      ? { ...options.capturedParams, context: activeContext, model: "" }
       : {
           text: trimmed,
           sourceLanguage: langToUse,
@@ -296,17 +318,37 @@ export default function TranslationPage() {
           promptVersion: TRANSLATION_CACHE_PROMPT_VERSION,
         };
 
+    const localAiSettings = getLocalAiSettings();
+    const routing = resolveLocalAiRouting(localAiSettings, {
+      forceProvider: options?.forceProvider,
+    });
+
     // forceRefresh === true bypasses Saved Text, Cache v2, and Local Dictionary entirely
-    // so explicit escalation ("แปลละเอียดด้วย AI" / "แปลใหม่") always calls Gemini API.
+    // so explicit escalation ("แปลละเอียดด้วย Gemini AI" / "แปลใหม่") calls the target AI directly.
     const localLookupPolicy = getLocalSourceLookupPolicy({
       forceRefresh,
       context: requestParams.context,
     });
     if (!localLookupPolicy.skipAllLocalSources) {
+      let matchedCacheModel: string | null = null;
+      const getCachedForRouting = async (probeParams: TranslationCacheKeyParams) => {
+        for (const candidateModel of routing.cacheProbeModels) {
+          const hit = await getCachedTranslationAsync({
+            ...probeParams,
+            model: candidateModel,
+          });
+          if (hit) {
+            matchedCacheModel = hit.model || candidateModel;
+            return hit;
+          }
+        }
+        return null;
+      };
+
       const localHit = await resolveLocalTranslationLookupAsync({
         params: requestParams,
         savedTexts: localLookupPolicy.skipContextFreeSources ? [] : getSavedTexts(),
-        getCachedAsync: getCachedTranslationAsync,
+        getCachedAsync: getCachedForRouting,
         lookupDictionaryAsync: localLookupPolicy.skipContextFreeSources
           ? undefined
           : lookupLocalDictionaryAsync,
@@ -320,8 +362,10 @@ export default function TranslationPage() {
           lastTranslateParamsRef.current = requestParams;
           setLoading(false);
           setLoadingLang(null);
+          setLoadingProvider(null);
           setTranslation(localHit.data);
           setTranslationSource("dictionary");
+          setLocalAiModel(null);
           setDictionaryMeta(localHit.dictionaryMeta ?? null);
           setVocabResult(null);
           appendSessionContext(trimmed);
@@ -331,8 +375,12 @@ export default function TranslationPage() {
         lastTranslateParamsRef.current = requestParams;
         setLoading(false);
         setLoadingLang(null);
+        setLoadingProvider(null);
         setTranslation(localHit.data);
         setTranslationSource(localHit.source);
+        setLocalAiModel(
+          localHit.source === "cache" ? extractModelFromCacheKey(matchedCacheModel) : null
+        );
         setDictionaryMeta(null);
         setVocabResult(localDeep);
         appendSessionContext(trimmed);
@@ -340,8 +388,18 @@ export default function TranslationPage() {
       }
       setTranslation(null);
       setTranslationSource(null);
+      setLocalAiModel(null);
       setDictionaryMeta(null);
       setVocabResult(null);
+    }
+
+    if (routing.missingModelError) {
+      setLoading(false);
+      setLoadingLang(null);
+      setLoadingProvider(null);
+      setError(routing.missingModelError);
+      setRetryGeminiParams(requestParams);
+      return;
     }
 
     const controller = new AbortController();
@@ -349,37 +407,51 @@ export default function TranslationPage() {
 
     setLoading(true);
     setLoadingLang(forceRefresh ? null : forcedLang || null);
+    setLoadingProvider(routing.provider);
 
-    try {
+    const executeRemoteTranslate = async (
+      provider: RequestedTranslationProvider,
+      localConfig?: { baseUrl: string; model: string }
+    ): Promise<{
+      parsedData: TranslationData;
+      provider: RequestedTranslationProvider;
+      modelUsed: string | null;
+    } | null> => {
       const res = await fetch("/api/translate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text: requestParams.text,
-          sourceLanguage: requestParams.sourceLanguage,
-          targetLanguage: requestParams.targetLanguage ?? "Thai",
-          task: "translation",
-          ...(activeContext.length > 0 ? { context: activeContext } : {}),
-        }),
+        body: JSON.stringify(
+          buildTranslateRequestPayload({
+            text: requestParams.text,
+            sourceLanguage: requestParams.sourceLanguage,
+            targetLanguage: requestParams.targetLanguage ?? "Thai",
+            task: "translation",
+            context: activeContext,
+            provider,
+            localConfig,
+          })
+        ),
         signal: controller.signal,
       });
 
       if (controller.signal.aborted || res.status === 499) {
-        return;
+        return null;
       }
 
       const body = await res.json().catch(() => null);
       if (controller.signal.aborted) {
-        return;
+        return null;
       }
 
       if (!res.ok || !body?.success) {
         const errorMsg =
           body?.error?.message ||
           (typeof body?.error === "string" ? body.error : null) ||
-          (res.status === 429
-            ? "โควตาการเรียกใช้ Gemini API เต็มชั่วคราว กรุณารอสักครู่ (พจนานุกรมในเครื่องยังใช้งานได้)"
-            : "ไม่สามารถแปลข้อความได้ กรุณาลองใหม่อีกครั้ง");
+          (provider === "local"
+            ? "ไม่สามารถแปลข้อความด้วย Local AI ได้ กรุณาตรวจสอบ Ollama / LM Studio"
+            : res.status === 429
+              ? "โควตาการเรียกใช้ Gemini API เต็มชั่วคราว กรุณารอสักครู่ (พจนานุกรมในเครื่องยังใช้งานได้)"
+              : "ไม่สามารถแปลข้อความได้ กรุณาลองใหม่อีกครั้ง");
         throw new Error(errorMsg);
       }
 
@@ -388,18 +460,68 @@ export default function TranslationPage() {
         throw new Error("ข้อมูลคำแปลจากเซิร์ฟเวอร์ไม่ถูกต้อง");
       }
 
+      const resolvedProvider: RequestedTranslationProvider =
+        body.provider === "local" ? "local" : provider;
+      const modelUsed =
+        typeof body.modelUsed === "string" && body.modelUsed.trim()
+          ? body.modelUsed.trim()
+          : (localConfig?.model ?? null);
+
+      return { parsedData: parsedData.data, provider: resolvedProvider, modelUsed };
+    };
+
+    try {
+      let resolved: {
+        parsedData: TranslationData;
+        provider: RequestedTranslationProvider;
+        modelUsed: string | null;
+      } | null = null;
+
+      try {
+        resolved = await executeRemoteTranslate(routing.provider, routing.localConfig);
+      } catch (localErr) {
+        if (isAbortError(localErr, controller)) {
+          return;
+        }
+        if (routing.provider === "local" && routing.fallbackToGemini) {
+          if (isMountedRef.current && requestId === translateRequestIdRef.current) {
+            setLoadingProvider("gemini");
+          }
+          resolved = await executeRemoteTranslate("gemini");
+        } else {
+          if (
+            routing.provider === "local" &&
+            isMountedRef.current &&
+            requestId === translateRequestIdRef.current
+          ) {
+            setRetryGeminiParams(requestParams);
+          }
+          throw localErr;
+        }
+      }
+
+      if (!resolved) {
+        return;
+      }
+
       // Race-safe cache write using params captured before the request,
-      // resolving "auto" to the detected language via pure helper.
-      const cacheWriteParams = resolveCacheWriteParams(requestParams, parsedData.data);
-      void setCachedTranslationAsync(cacheWriteParams, parsedData.data);
+      // isolating Local AI responses under model="local:<model>" and Gemini under model="".
+      const effectiveCacheModel = resolved.provider === "local" ? routing.cacheWriteModel : "";
+      const cacheWriteParams = resolveCacheWriteParams(
+        { ...requestParams, model: effectiveCacheModel },
+        resolved.parsedData
+      );
+      void setCachedTranslationAsync(cacheWriteParams, resolved.parsedData);
 
       if (!isMountedRef.current || requestId !== translateRequestIdRef.current) {
         return;
       }
 
-      lastTranslateParamsRef.current = cacheWriteParams;
-      setTranslation(parsedData.data);
-      setTranslationSource(null);
+      lastTranslateParamsRef.current = { ...cacheWriteParams, model: "" };
+      setTranslation(resolved.parsedData);
+      setTranslationSource(resolved.provider === "local" ? "local-ai" : null);
+      setLocalAiModel(resolved.provider === "local" ? resolved.modelUsed : null);
+      setRetryGeminiParams(null);
       setDictionaryMeta(null);
       setVocabResult(null);
       appendSessionContext(requestParams.text);
@@ -425,6 +547,7 @@ export default function TranslationPage() {
         if (isMountedRef.current) {
           setLoading(false);
           setLoadingLang(null);
+          setLoadingProvider(null);
         }
       }
     }
@@ -441,8 +564,13 @@ export default function TranslationPage() {
       model: "",
       promptVersion: TRANSLATION_CACHE_PROMPT_VERSION,
     };
+    const shouldEscalateToGemini =
+      translationSource === "dictionary" ||
+      translationSource === "local-ai" ||
+      (translationSource === "cache" && localAiModel !== null);
     void runTranslate(baseParams.text, baseParams.sourceLanguage, {
       forceRefresh: true,
+      ...(shouldEscalateToGemini ? { forceProvider: "gemini" as const } : {}),
       capturedParams: baseParams,
     });
   }
@@ -492,13 +620,14 @@ export default function TranslationPage() {
     }
   }
 
-  async function runDeepVocabularyExplanation() {
+  async function runDeepVocabularyExplanation(options?: { forceProvider?: "gemini" }) {
     const targetText = translation?.originalText || text.trim();
     if (!targetText) return;
 
     cancelActiveVocabRequest();
     const requestId = ++vocabRequestIdRef.current;
     setPendingDupCard(null);
+    setRetryVocabWithGemini(false);
 
     if (targetText.length > MAX_VOCABULARY_TEXT_LENGTH) {
       setLoadingVocab(false);
@@ -517,44 +646,69 @@ export default function TranslationPage() {
       promptVersion: TRANSLATION_CACHE_PROMPT_VERSION,
     };
 
-    const localDeep = findLocalDeepAnalysis(targetText, effectiveLanguage);
-    if (localDeep) {
-      setLoadingVocab(false);
-      setError(null);
-      setVocabResult(localDeep);
-      setVocabSuccessTick((t) => t + 1);
-      upgradeMatchingSavedTextWithDeepAnalysis(targetText, effectiveLanguage, localDeep);
-      return;
-    }
-
-    const cachedHit = await resolveLocalTranslationLookupAsync({
-      params: vocabParams,
-      savedTexts: [],
-      getCachedAsync: getCachedTranslationAsync,
+    const localAiSettings = getLocalAiSettings();
+    const routing = resolveLocalAiRouting(localAiSettings, {
+      forceProvider: options?.forceProvider,
     });
-    if (!isMountedRef.current || requestId !== vocabRequestIdRef.current) {
-      return;
-    }
-    if (cachedHit) {
-      const parsedCachedVocab = VocabularyResultSchema.safeParse(
-        cachedHit.data.vocabularyDetails
-      );
-      if (parsedCachedVocab.success) {
-        const cachedResult = {
-          ...parsedCachedVocab.data,
-          reading: parsedCachedVocab.data.reading ?? null,
-        } as TranslationResult;
+
+    if (options?.forceProvider !== "gemini") {
+      const localDeep = findLocalDeepAnalysis(targetText, effectiveLanguage);
+      if (localDeep) {
         setLoadingVocab(false);
         setError(null);
-        setVocabResult(cachedResult);
+        setVocabResult(localDeep);
         setVocabSuccessTick((t) => t + 1);
-        upgradeMatchingSavedTextWithDeepAnalysis(
-          targetText,
-          effectiveLanguage,
-          cachedResult
-        );
+        upgradeMatchingSavedTextWithDeepAnalysis(targetText, effectiveLanguage, localDeep);
         return;
       }
+
+      const getCachedForRouting = async (probeParams: TranslationCacheKeyParams) => {
+        for (const candidateModel of routing.cacheProbeModels) {
+          const hit = await getCachedTranslationAsync({
+            ...probeParams,
+            model: candidateModel,
+          });
+          if (hit) return hit;
+        }
+        return null;
+      };
+
+      const cachedHit = await resolveLocalTranslationLookupAsync({
+        params: vocabParams,
+        savedTexts: [],
+        getCachedAsync: getCachedForRouting,
+      });
+      if (!isMountedRef.current || requestId !== vocabRequestIdRef.current) {
+        return;
+      }
+      if (cachedHit) {
+        const parsedCachedVocab = VocabularyResultSchema.safeParse(
+          cachedHit.data.vocabularyDetails
+        );
+        if (parsedCachedVocab.success) {
+          const cachedResult = {
+            ...parsedCachedVocab.data,
+            reading: parsedCachedVocab.data.reading ?? null,
+          } as TranslationResult;
+          setLoadingVocab(false);
+          setError(null);
+          setVocabResult(cachedResult);
+          setVocabSuccessTick((t) => t + 1);
+          upgradeMatchingSavedTextWithDeepAnalysis(
+            targetText,
+            effectiveLanguage,
+            cachedResult
+          );
+          return;
+        }
+      }
+    }
+
+    if (routing.missingModelError) {
+      setLoadingVocab(false);
+      setError(routing.missingModelError);
+      setRetryVocabWithGemini(true);
+      return;
     }
 
     const controller = new AbortController();
@@ -562,26 +716,34 @@ export default function TranslationPage() {
 
     setLoadingVocab(true);
     setError(null);
-    try {
+
+    const executeVocabFetch = async (
+      provider: RequestedTranslationProvider,
+      localConfig?: { baseUrl: string; model: string }
+    ) => {
       const res = await fetch("/api/translate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text: vocabParams.text,
-          sourceLanguage: vocabParams.sourceLanguage,
-          targetLanguage: vocabParams.targetLanguage ?? "Thai",
-          task: "vocabulary",
-        }),
+        body: JSON.stringify(
+          buildTranslateRequestPayload({
+            text: vocabParams.text,
+            sourceLanguage: vocabParams.sourceLanguage,
+            targetLanguage: vocabParams.targetLanguage ?? "Thai",
+            task: "vocabulary",
+            provider,
+            localConfig,
+          })
+        ),
         signal: controller.signal,
       });
 
       if (controller.signal.aborted || res.status === 499) {
-        return;
+        return null;
       }
 
-      const body = await res.json();
+      const body = await res.json().catch(() => null);
       if (controller.signal.aborted) {
-        return;
+        return null;
       }
 
       if (!res.ok || !body?.success) {
@@ -596,17 +758,54 @@ export default function TranslationPage() {
       }
 
       const parsedData = TranslationDataSchema.safeParse(body.data);
+      const resolvedProvider: RequestedTranslationProvider =
+        body.provider === "local" ? "local" : provider;
+      return {
+        parsedVocab: parsedVocab.data,
+        parsedData: parsedData.success ? parsedData.data : null,
+        provider: resolvedProvider,
+      };
+    };
+
+    try {
+      let resolved: Awaited<ReturnType<typeof executeVocabFetch>> = null;
+      try {
+        resolved = await executeVocabFetch(routing.provider, routing.localConfig);
+      } catch (localErr) {
+        if (isAbortError(localErr, controller)) {
+          return;
+        }
+        if (routing.provider === "local" && routing.fallbackToGemini) {
+          resolved = await executeVocabFetch("gemini");
+        } else {
+          if (
+            routing.provider === "local" &&
+            isMountedRef.current &&
+            requestId === vocabRequestIdRef.current
+          ) {
+            setRetryVocabWithGemini(true);
+          }
+          throw localErr;
+        }
+      }
+
+      if (!resolved) {
+        return;
+      }
+
       const vocabResultValue = {
-        ...parsedVocab.data,
-        reading: parsedVocab.data.reading ?? null,
+        ...resolved.parsedVocab,
+        reading: resolved.parsedVocab.reading ?? null,
       } as TranslationResult;
-      if (parsedData.success) {
-        // Race-safe cache write using params captured before the request,
-        // resolving "auto" to the detected language via pure helper.
-        const vocabCacheWriteParams = resolveCacheWriteParams(vocabParams, parsedVocab.data);
+      if (resolved.parsedData) {
+        const effectiveCacheModel = resolved.provider === "local" ? routing.cacheWriteModel : "";
+        const vocabCacheWriteParams = resolveCacheWriteParams(
+          { ...vocabParams, model: effectiveCacheModel },
+          resolved.parsedVocab
+        );
         void setCachedTranslationAsync(vocabCacheWriteParams, {
-          ...parsedData.data,
-          vocabularyDetails: parsedVocab.data,
+          ...resolved.parsedData,
+          vocabularyDetails: resolved.parsedVocab,
         });
       }
 
@@ -614,6 +813,7 @@ export default function TranslationPage() {
         return;
       }
 
+      setRetryVocabWithGemini(false);
       setVocabResult(vocabResultValue);
       setVocabSuccessTick((t) => t + 1);
       upgradeMatchingSavedTextWithDeepAnalysis(targetText, effectiveLanguage, vocabResultValue);
@@ -641,10 +841,14 @@ export default function TranslationPage() {
     cancelActiveVocabRequest();
     setLoading(false);
     setLoadingLang(null);
+    setLoadingProvider(null);
     setLoadingVocab(false);
     setText("");
     setTranslation(null);
     setTranslationSource(null);
+    setLocalAiModel(null);
+    setRetryGeminiParams(null);
+    setRetryVocabWithGemini(false);
     setDictionaryMeta(null);
     lastTranslateParamsRef.current = null;
     setVocabResult(null);
@@ -986,6 +1190,35 @@ export default function TranslationPage() {
         <div className="kotoba-reveal mt-4 text-sm text-vermilion bg-vermilion/10 border border-vermilion/20 rounded-lg p-4">
           <p className="font-medium">เกิดข้อผิดพลาด</p>
           <p className="mt-0.5">{error}</p>
+          {retryGeminiParams && (
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => {
+                const params = retryGeminiParams;
+                void runTranslate(params.text, params.sourceLanguage, {
+                  forceRefresh: true,
+                  forceProvider: "gemini",
+                  capturedParams: params,
+                });
+              }}
+              className="kotoba-btn focus-ring mt-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-ai-700 dark:text-ai-200 bg-paper dark:bg-paper-dark border border-ai-300 dark:border-ai-500 rounded px-3 py-1.5 hover:bg-ai-50 dark:hover:bg-ai-700/20 disabled:opacity-50"
+            >
+              <RotateCcw size={12} />
+              {LOCAL_AI_RETRY_GEMINI_LABEL}
+            </button>
+          )}
+          {retryVocabWithGemini && !retryGeminiParams && (
+            <button
+              type="button"
+              disabled={loadingVocab}
+              onClick={() => void runDeepVocabularyExplanation({ forceProvider: "gemini" })}
+              className="kotoba-btn focus-ring mt-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-ai-700 dark:text-ai-200 bg-paper dark:bg-paper-dark border border-ai-300 dark:border-ai-500 rounded px-3 py-1.5 hover:bg-ai-50 dark:hover:bg-ai-700/20 disabled:opacity-50"
+            >
+              <RotateCcw size={12} />
+              {LOCAL_AI_RETRY_VOCAB_GEMINI_LABEL}
+            </button>
+          )}
         </div>
       )}
 
@@ -994,7 +1227,9 @@ export default function TranslationPage() {
         <div className="kotoba-reveal mt-6 rounded-lg border border-ai-200/70 dark:border-ai-700/60 bg-ai-50/40 dark:bg-ai-700/10 p-4 space-y-2.5">
           <div className="flex items-center gap-2 text-sm text-ink-soft dark:text-ink-dark/70">
             <Loader2 size={16} className="animate-spin text-ai-600 dark:text-ai-300" />
-            กำลังแปลข้อความด้วย Gemini...
+            {loadingProvider === "local"
+              ? "กำลังแปลข้อความด้วย AI ในเครื่อง..."
+              : "กำลังแปลข้อความด้วย Gemini..."}
           </div>
           <div className="h-1 w-full rounded-full bg-ai-200/60 dark:bg-ai-700/40 overflow-hidden">
             <div className="kotoba-progress-indeterminate h-full w-1/2 rounded-full bg-ai-600 dark:bg-ai-300" />
@@ -1020,14 +1255,21 @@ export default function TranslationPage() {
                   className={
                     translationSource === "dictionary"
                       ? "inline-flex items-center rounded-full bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 px-2 py-0.5 text-[11px] font-medium"
-                      : "inline-flex items-center rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 px-2 py-0.5 text-[11px] font-medium"
+                      : translationSource === "local-ai" ||
+                          (translationSource === "cache" && localAiModel !== null)
+                        ? "inline-flex items-center rounded-full bg-teal-500/10 text-teal-700 dark:text-teal-300 border border-teal-500/30 px-2 py-0.5 text-[11px] font-medium"
+                        : "inline-flex items-center rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 px-2 py-0.5 text-[11px] font-medium"
                   }
                 >
                   {translationSource === "dictionary"
                     ? (dictView?.badgeText ?? "จากพจนานุกรมในเครื่อง (0 Token)")
-                    : translationSource === "saved"
-                      ? "จากคลังที่บันทึกไว้"
-                      : "จากแคช (0 Token)"}
+                    : translationSource === "local-ai"
+                      ? buildLocalAiBadgeText(localAiModel)
+                      : translationSource === "saved"
+                        ? "จากคลังที่บันทึกไว้"
+                        : localAiModel !== null
+                          ? buildLocalAiBadgeText(localAiModel, { fromCache: true })
+                          : "จากแคช (0 Token)"}
                 </span>
               )}
               {dictView?.deinflectionPill && (
@@ -1051,7 +1293,10 @@ export default function TranslationPage() {
                   )}
                   {translationSource === "dictionary"
                     ? (dictView?.escalateLabel ?? "แปลละเอียดด้วย AI")
-                    : "แปลใหม่"}
+                    : translationSource === "local-ai" ||
+                        (translationSource === "cache" && localAiModel !== null)
+                      ? LOCAL_AI_ESCALATE_GEMINI_LABEL
+                      : "แปลใหม่"}
                 </button>
               )}
               <button
@@ -1139,7 +1384,7 @@ export default function TranslationPage() {
               </button>
 
               <button
-                onClick={runDeepVocabularyExplanation}
+                onClick={() => void runDeepVocabularyExplanation()}
                 disabled={loadingVocab || !!vocabResult}
                 className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium rounded bg-ai-600 text-white px-3.5 py-2 hover:bg-ai-700 disabled:opacity-50"
               >

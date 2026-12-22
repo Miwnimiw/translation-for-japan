@@ -78,6 +78,8 @@ import TranslationCacheModal from "./TranslationCacheModal";
 import DictionaryManagerModal from "./DictionaryManagerModal";
 import LocalAiHardwareModal from "./LocalAiHardwareModal";
 import SettingsCategoryIcon from "./SettingsCategoryIcon";
+import UserGuideView from "./UserGuideView";
+import { USER_GUIDE_CONTENT } from "@/lib/user-guide-content";
 import { useMotionPreferences } from "@/hooks/useMotionPreferences";
 
 function formatCacheBytes(bytes: number): string {
@@ -109,7 +111,7 @@ interface SettingsPanelProps {
 
 export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
   const { shouldAnimate } = useMotionPreferences();
-  const [activeCategory, setActiveCategory] = useState<SettingsCategoryId | null>(null);
+  const [activeCategory, setActiveCategory] = useState<"guide" | SettingsCategoryId | null>(null);
   const [defaultLanguage, setDefaultLanguage] = useState<SourceLanguage>("Japanese");
   const [apiStatus, setApiStatus] = useState<ApiStatus>("checking");
   const [confirmClear, setConfirmClear] = useState(false);
@@ -739,7 +741,10 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
   }
 
   const sectionSpacing = mode === "popup" ? "mb-6" : "mb-8";
-  const activeCategoryMeta = activeCategory ? SETTINGS_CATEGORY_MAP[activeCategory] : null;
+  const activeCategoryMeta =
+    activeCategory && activeCategory !== "guide"
+      ? SETTINGS_CATEGORY_MAP[activeCategory]
+      : null;
 
   function renderCategoryRightMeta(categoryId: SettingsCategoryId) {
     if (categoryId === "language") {
@@ -839,10 +844,67 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
             </div>
           ))}
 
+          {/* Dedicated User Guide entry row (does not alter the 6 GIF-backed SETTINGS_CATEGORIES) */}
+          <div className="rounded-xl border border-line dark:border-line-dark bg-paper dark:bg-paper-dark overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setActiveCategory("guide")}
+              className="kotoba-btn focus-ring w-full flex items-center gap-3 px-3.5 py-3 text-left hover:bg-surface/80 dark:hover:bg-surface-dark/70 transition-colors"
+            >
+              <span className="w-9 h-9 rounded-lg shrink-0 border border-ai-200 dark:border-ai-700/60 bg-ai-50/70 dark:bg-ai-700/20 text-ai-600 dark:text-ai-300 flex items-center justify-center">
+                <BookOpen size={18} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm font-medium text-ink dark:text-ink-dark truncate">
+                  {USER_GUIDE_CONTENT.meta.title}
+                </span>
+                <span className="block text-[11px] text-ink-soft dark:text-ink-dark/55 truncate mt-0.5">
+                  {USER_GUIDE_CONTENT.meta.subtitle}
+                </span>
+              </span>
+              <ChevronRight
+                size={16}
+                className="text-ink-soft/50 dark:text-ink-dark/40 shrink-0"
+              />
+            </button>
+          </div>
+
           <p className="text-[11px] text-center text-ink-soft/70 dark:text-ink-dark/40 pt-1">
             Kotoba {appVersion ? `v${appVersion}` : ""} · แตะหมวดหมู่เพื่อตั้งค่า
           </p>
         </div>
+      )}
+
+      {/* Sub-view Header Bar (< Settings | User Guide) */}
+      {activeCategory === "guide" && (
+        <div className="kotoba-reveal mb-5 pb-3 border-b border-line dark:border-line-dark flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveCategory(null)}
+            className="kotoba-btn focus-ring inline-flex items-center gap-1 text-xs sm:text-sm font-medium text-ai-600 dark:text-ai-300 hover:text-ai-700 dark:hover:text-ai-200 rounded px-1.5 py-1 -ml-1.5 shrink-0"
+          >
+            <ChevronLeft size={16} />
+            {USER_GUIDE_CONTENT.meta.backLabel}
+          </button>
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="w-6 h-6 rounded-md shrink-0 border border-ai-200 dark:border-ai-700/60 bg-ai-50/70 dark:bg-ai-700/20 text-ai-600 dark:text-ai-300 flex items-center justify-center">
+              <BookOpen size={13} />
+            </span>
+            <h2 className="text-sm font-semibold text-ink dark:text-ink-dark truncate">
+              {USER_GUIDE_CONTENT.meta.title}
+            </h2>
+          </div>
+        </div>
+      )}
+
+      {/* In-App End-User Guide View */}
+      {activeCategory === "guide" && (
+        <section className={sectionSpacing}>
+          <UserGuideView
+            mode={mode}
+            onNavigateCategory={(categoryId) => setActiveCategory(categoryId)}
+          />
+        </section>
       )}
 
       {/* Sub-view Header Bar (< Settings | Category Title) */}

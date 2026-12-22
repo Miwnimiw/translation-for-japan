@@ -248,3 +248,33 @@ test("USER_GUIDE_CONTENT preserves exact verified UI labels, exact error message
     );
   }
 });
+
+test("SettingsPanel wires UserGuideView safely while preserving SettingsPopover and 6 GIF categories", () => {
+  const panelSrc = fs.readFileSync(path.resolve("components/SettingsPanel.tsx"), "utf-8");
+  const guideViewSrc = fs.readFileSync(path.resolve("components/UserGuideView.tsx"), "utf-8");
+  const popoverSrc = fs.readFileSync(path.resolve("components/SettingsPopover.tsx"), "utf-8");
+
+  // SettingsPanel minimal wiring checks
+  assert.ok(panelSrc.includes('import UserGuideView from "./UserGuideView"'), "SettingsPanel imports UserGuideView");
+  assert.ok(
+    panelSrc.includes('useState<"guide" | SettingsCategoryId | null>(null)'),
+    "SettingsPanel extends activeCategory locally with guide"
+  );
+  assert.ok(panelSrc.includes('setActiveCategory("guide")'), "SettingsPanel provides User Guide entry point");
+  assert.ok(panelSrc.includes("onNavigateCategory={(categoryId) => setActiveCategory(categoryId)}"), "SettingsPanel passes internal category jump handler");
+
+  // UserGuideView accessibility & external-link safety checks
+  assert.ok(guideViewSrc.includes('role="tablist"'), "UserGuideView renders accessible tablist");
+  assert.ok(guideViewSrc.includes('role="tab"'), "UserGuideView renders accessible tabs");
+  assert.ok(guideViewSrc.includes("aria-selected={selected}"), "UserGuideView binds aria-selected");
+  assert.ok(guideViewSrc.includes('role="tabpanel"'), "UserGuideView renders accessible tabpanels");
+  assert.ok(guideViewSrc.includes("aria-expanded={isOpen}"), "UserGuideView renders accessible accordions");
+  assert.ok(guideViewSrc.includes("isSafeGuideExternalUrl("), "UserGuideView validates external URLs strictly");
+  assert.ok(guideViewSrc.includes("openGuideExternalUrl("), "UserGuideView delegates Electron external links via openGuideExternalUrl");
+  assert.ok(guideViewSrc.includes('target="_blank"'), "UserGuideView sets target=_blank for Web links");
+  assert.ok(guideViewSrc.includes('rel="noopener noreferrer"'), "UserGuideView sets noopener noreferrer for Web links");
+
+  // SettingsPopover remains intact
+  assert.ok(popoverSrc.includes('id="kotoba-settings-popup"'), "SettingsPopover dialog preserved");
+  assert.ok(popoverSrc.includes('<SettingsPanel mode="popup" />'), "SettingsPopover still mounts SettingsPanel popup mode");
+});

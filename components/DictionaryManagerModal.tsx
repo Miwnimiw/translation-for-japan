@@ -689,7 +689,7 @@ export default function DictionaryManagerModal({
                         className={`kotoba-btn focus-ring text-[11px] font-medium rounded-full px-2.5 py-1 border disabled:opacity-50 ${
                           pack.enabled
                             ? "bg-ai-600 border-ai-600 text-white"
-                            : "border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/60"
+                            : "bg-slate-200/80 border-slate-400/70 text-slate-700 dark:bg-slate-700/70 dark:border-slate-500 dark:text-slate-200"
                         }`}
                       >
                         {pack.enabled ? "เปิดอยู่" : "ปิดอยู่"}

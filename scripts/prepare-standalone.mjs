@@ -31,6 +31,10 @@ if (copyDir(path.join(root, "public"), path.join(standalone, "public"))) {
   console.log("[prepare-standalone] copied public/");
 }
 
+if (copyDir(path.join(root, "gif-refs"), path.join(standalone, "gif-refs"))) {
+  console.log("[prepare-standalone] copied gif-refs/");
+}
+
 // Never ship secrets or user profile artifacts: strip every .env* file and any
 // profile/credential files from the standalone tree.
 const FORBIDDEN_FILES = new Set([

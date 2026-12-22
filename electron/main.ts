@@ -1429,6 +1429,19 @@ function setupIPC(): void {
   // ── Desktop status / API key management (key never sent back to renderer) ──
   ipcMain.handle("get-desktop-status", (event) => (fromApp(event) ? getDesktopStatus() : null));
 
+  // Read-only coarse host hardware metrics for the Local AI 3-tier advisory modal
+  // (never exposes hostnames, usernames, CPU/GPU serials, or other identifiers).
+  ipcMain.handle("get-system-hardware-info", (event) => {
+    if (!fromApp(event)) return null;
+    const totalRamGb = Math.max(1, Math.round(os.totalmem() / 1024 ** 3));
+    const cpuCores = Math.max(1, os.cpus().length);
+    return {
+      totalRamGb,
+      cpuCores,
+      platform: process.platform,
+    };
+  });
+
   ipcMain.handle("set-gemini-api-key", async (event, key: string) => {
     if (!fromApp(event)) return { ok: false, error: "forbidden" };
     const trimmed = typeof key === "string" ? key.trim() : "";

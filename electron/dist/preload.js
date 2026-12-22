@@ -63,6 +63,8 @@ electron_1.contextBridge.exposeInMainWorld("electronAPI", {
     },
     /** Desktop runtime info (version, data folder, shortcut + API key status). */
     getDesktopStatus: () => electron_1.ipcRenderer.invoke("get-desktop-status"),
+    /** Read-only coarse host hardware metrics (RAM GB, CPU core count, platform). */
+    getSystemHardwareInfo: () => electron_1.ipcRenderer.invoke("get-system-hardware-info"),
     /** Save the Gemini API key (encrypted in the user data folder). */
     setGeminiApiKey: (key) => electron_1.ipcRenderer.invoke("set-gemini-api-key", key),
     /** Remove the saved Gemini API key. */

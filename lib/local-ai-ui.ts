@@ -152,3 +152,115 @@ export function buildTranslateRequestPayload(input: {
 
   return base;
 }
+
+export interface SystemHardwareInfo {
+  totalRamGb: number;
+  cpuCores: number;
+  platform: string;
+}
+
+export interface LocalAiHardwareTier {
+  id: "minimum" | "recommended" | "best";
+  title: string;
+  badge: string;
+  cpu: string;
+  ram: string;
+  gpuVram: string;
+  storage: string;
+  models: string;
+  workloadNote: string;
+}
+
+export const LOCAL_AI_HARDWARE_TIERS: readonly LocalAiHardwareTier[] = Object.freeze([
+  {
+    id: "minimum",
+    title: "Minimum Requirements",
+    badge: "ขั้นต่ำ",
+    cpu: "6 cores",
+    ram: "16 GB",
+    gpuVram: "6 GB หรือ CPU fallback",
+    storage: "10 GB SSD",
+    models: "3B–4B Q4 (เช่น gemma3:4b, qwen2.5:3b)",
+    workloadNote: "เหมาะกับการใช้งานเบา ๆ (Chrome ไม่กี่แท็บ หรือเกม 2D/Visual Novel; โหมด CPU ล้วนจะช้ากว่า)",
+  },
+  {
+    id: "recommended",
+    title: "Recommended / Best Value",
+    badge: "แนะนำ · คุ้มค่าที่สุด",
+    cpu: "6–8 cores",
+    ram: "32 GB",
+    gpuVram: "12 GB",
+    storage: "25 GB NVMe",
+    models: "7B–12B Q4 (เช่น gemma3:12b, qwen2.5:7b–14b)",
+    workloadNote: "ลื่นไหลพร้อมเปิด Chrome หลายแท็บ + เครื่องมือพัฒนา (VS Code) หรือเล่นเกมระดับกลางควบคู่กัน",
+  },
+  {
+    id: "best",
+    title: "Best Performance",
+    badge: "ประสิทธิภาพสูงสุด",
+    cpu: "8–16 cores",
+    ram: "64 GB",
+    gpuVram: "16–24 GB",
+    storage: "50 GB+ NVMe",
+    models: "14B–27B Q4/Q5 (เช่น gemma3:27b, qwen2.5:14b–32b)",
+    workloadNote: "รองรับการเล่นเกม 3D AAA, สตรีมมิ่ง, Docker/IDE หนัก ๆ และ Chrome 40+ แท็บพร้อมกันโดยไม่สะดุด",
+  },
+]);
+
+/**
+ * Safely reads read-only coarse hardware metrics from Electron IPC.
+ * Returns `null` in browser environments or whenever IPC is unavailable/invalid; never throws.
+ */
+export async function readSystemHardwareInfoSafe(
+  api:
+    | {
+        getSystemHardwareInfo?: () => Promise<SystemHardwareInfo | null>;
+      }
+    | null
+    | undefined
+): Promise<SystemHardwareInfo | null> {
+  if (!api || typeof api.getSystemHardwareInfo !== "function") {
+    return null;
+  }
+  try {
+    const raw = await api.getSystemHardwareInfo();
+    if (!raw || typeof raw !== "object") return null;
+    const totalRamGb = Number(raw.totalRamGb);
+    const cpuCores = Number(raw.cpuCores);
+    const platform = typeof raw.platform === "string" ? raw.platform.trim() : "";
+    if (
+      !Number.isFinite(totalRamGb) ||
+      totalRamGb <= 0 ||
+      !Number.isFinite(cpuCores) ||
+      cpuCores <= 0 ||
+      !platform
+    ) {
+      return null;
+    }
+    return {
+      totalRamGb: Math.round(totalRamGb),
+      cpuCores: Math.round(cpuCores),
+      platform,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Formats coarse host hardware metrics for the Local AI hardware modal pill.
+ */
+export function formatSystemHardwareSummary(
+  info: SystemHardwareInfo | null | undefined
+): string | null {
+  if (
+    !info ||
+    !Number.isFinite(info.totalRamGb) ||
+    info.totalRamGb <= 0 ||
+    !Number.isFinite(info.cpuCores) ||
+    info.cpuCores <= 0
+  ) {
+    return null;
+  }
+  return `เครื่องนี้ตรวจพบ: RAM ${Math.round(info.totalRamGb)} GB · CPU ${Math.round(info.cpuCores)} คอร์`;
+}

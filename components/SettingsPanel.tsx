@@ -14,6 +14,11 @@ import {
   Download,
   Upload,
   BookOpen,
+  Cpu,
+  Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   X,
 } from "lucide-react";
 import { SourceLanguage } from "@/lib/types";
@@ -49,10 +54,31 @@ import {
   preflightDictionaryImport,
   type DictionaryImportReport,
 } from "@/lib/dictionary-manager";
+import {
+  DEFAULT_LOCAL_AI_SETTINGS,
+  LOCAL_AI_PRESETS,
+  getLocalAiSettings,
+  saveLocalAiSettings,
+  shouldShowLocalAiHardwareWarning,
+  type LocalAiPreset,
+  type LocalAiSettings,
+} from "@/lib/local-ai-settings";
+import {
+  readSystemHardwareInfoSafe,
+  type SystemHardwareInfo,
+} from "@/lib/local-ai-ui";
+import {
+  SETTINGS_CATEGORY_GROUPS,
+  SETTINGS_CATEGORY_MAP,
+  type SettingsCategoryId,
+} from "@/lib/settings-categories";
 import PersonalizationPanel from "./settings/PersonalizationPanel";
 import MotionSettings from "./settings/MotionSettings";
 import TranslationCacheModal from "./TranslationCacheModal";
 import DictionaryManagerModal from "./DictionaryManagerModal";
+import LocalAiHardwareModal from "./LocalAiHardwareModal";
+import SettingsCategoryIcon from "./SettingsCategoryIcon";
+import { useMotionPreferences } from "@/hooks/useMotionPreferences";
 
 function formatCacheBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -82,6 +108,8 @@ interface SettingsPanelProps {
 }
 
 export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
+  const { shouldAnimate } = useMotionPreferences();
+  const [activeCategory, setActiveCategory] = useState<SettingsCategoryId | null>(null);
   const [defaultLanguage, setDefaultLanguage] = useState<SourceLanguage>("Japanese");
   const [apiStatus, setApiStatus] = useState<ApiStatus>("checking");
   const [confirmClear, setConfirmClear] = useState(false);
@@ -112,6 +140,21 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
   } | null>(null);
   const [dictImportReport, setDictImportReport] = useState<DictionaryImportReport | null>(null);
 
+  // Local AI (Zero-Token Mode) state
+  const [localAiSettings, setLocalAiSettings] = useState<LocalAiSettings>({
+    ...DEFAULT_LOCAL_AI_SETTINGS,
+  });
+  const [localAiUrlInput, setLocalAiUrlInput] = useState<string>(DEFAULT_LOCAL_AI_SETTINGS.baseUrl);
+  const [localAiModels, setLocalAiModels] = useState<string[]>([]);
+  const [localAiProbing, setLocalAiProbing] = useState(false);
+  const [localAiStatusMsg, setLocalAiStatusMsg] = useState<{ ok: boolean; text: string } | null>(
+    null
+  );
+  const [localAiHardwareModal, setLocalAiHardwareModal] = useState<"confirm" | "info" | null>(
+    null
+  );
+  const [systemHardwareInfo, setSystemHardwareInfo] = useState<SystemHardwareInfo | null>(null);
+
   // Desktop (Electron) runtime & version state
   const [desktop, setDesktop] = useState<DesktopStatus | null>(null);
   const [appVersion, setAppVersion] = useState<string | null>(null);
@@ -128,6 +171,8 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
   const importFileInputRef = useRef<HTMLInputElement | null>(null);
   const dictImportFileInputRef = useRef<HTMLInputElement | null>(null);
   const dictStatsReqSeqRef = useRef(0);
+  const localAiProbeAbortRef = useRef<AbortController | null>(null);
+  const localAiProbeSeqRef = useRef(0);
   const isMountedRef = useRef(true);
 
   const refreshCacheStats = useCallback(async () => {
@@ -191,6 +236,14 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
     const enabledInitial = getDictionaryEnabled();
     setDictEnabled(enabledInitial);
     setDictInfoDismissed(getDictionaryInfoDismissed());
+    const savedLocalAi = getLocalAiSettings();
+    setLocalAiSettings(savedLocalAi);
+    setLocalAiUrlInput(savedLocalAi.baseUrl);
+    void readSystemHardwareInfoSafe(
+      typeof window !== "undefined" ? window.electronAPI : undefined
+    ).then((info) => {
+      if (isMountedRef.current) setSystemHardwareInfo(info);
+    });
     checkStatus();
     void refreshCacheStats();
     void (async () => {
@@ -223,6 +276,8 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
       isMountedRef.current = false;
       statusAbortRef.current?.abort();
       statusAbortRef.current = null;
+      localAiProbeAbortRef.current?.abort();
+      localAiProbeAbortRef.current = null;
       if (clearedTimerRef.current) {
         clearTimeout(clearedTimerRef.current);
         clearedTimerRef.current = null;
@@ -547,56 +602,346 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
     }
   }
 
+  function handleToggleLocalAiEnabled() {
+    if (localAiSettings.enabled) {
+      localAiProbeAbortRef.current?.abort();
+      localAiProbeAbortRef.current = null;
+      const next = saveLocalAiSettings({ enabled: false });
+      setLocalAiSettings(next);
+      return;
+    }
+    if (shouldShowLocalAiHardwareWarning(localAiSettings, true)) {
+      setLocalAiHardwareModal("confirm");
+      return;
+    }
+    const next = saveLocalAiSettings({ enabled: true });
+    setLocalAiSettings(next);
+  }
+
+  function handleConfirmEnableLocalAi() {
+    const next = saveLocalAiSettings({
+      warningAcknowledged: true,
+      enabled: true,
+    });
+    setLocalAiSettings(next);
+    setLocalAiHardwareModal(null);
+  }
+
+  function handleSelectLocalAiPreset(preset: LocalAiPreset) {
+    localAiProbeAbortRef.current?.abort();
+    localAiProbeAbortRef.current = null;
+    setLocalAiProbing(false);
+    setLocalAiStatusMsg(null);
+    if (preset === "ollama" || preset === "lmstudio") {
+      const presetUrl = LOCAL_AI_PRESETS[preset];
+      const next = saveLocalAiSettings({ preset, baseUrl: presetUrl });
+      setLocalAiSettings(next);
+      setLocalAiUrlInput(next.baseUrl);
+      return;
+    }
+    const next = saveLocalAiSettings({ preset: "custom" });
+    setLocalAiSettings(next);
+  }
+
+  async function handleTestLocalAiConnection() {
+    localAiProbeAbortRef.current?.abort();
+    const controller = new AbortController();
+    localAiProbeAbortRef.current = controller;
+    const seq = ++localAiProbeSeqRef.current;
+
+    setLocalAiProbing(true);
+    setLocalAiStatusMsg(null);
+
+    try {
+      const res = await fetch("/api/local-llm/status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ baseUrl: localAiUrlInput.trim() }),
+        signal: controller.signal,
+      });
+      const body = await res.json().catch(() => null);
+      if (
+        !isMountedRef.current ||
+        controller.signal.aborted ||
+        seq !== localAiProbeSeqRef.current
+      ) {
+        return;
+      }
+
+      if (!res.ok || !body?.ok) {
+        setLocalAiStatusMsg({
+          ok: false,
+          text:
+            body?.error?.message ||
+            "ไม่สามารถเชื่อมต่อ Local AI (Ollama / LM Studio) ได้",
+        });
+        return;
+      }
+
+      const discovered: string[] = Array.isArray(body.models)
+        ? body.models.filter(
+            (item: unknown): item is string =>
+              typeof item === "string" && item.trim().length > 0
+          )
+        : [];
+      const canonicalUrl =
+        typeof body.baseUrl === "string" && body.baseUrl.trim()
+          ? body.baseUrl.trim()
+          : localAiUrlInput.trim();
+      const autoModel =
+        !localAiSettings.model.trim() && discovered.length > 0 ? discovered[0] : undefined;
+      const next = saveLocalAiSettings({
+        baseUrl: canonicalUrl,
+        ...(autoModel ? { model: autoModel } : {}),
+      });
+      setLocalAiSettings(next);
+      setLocalAiUrlInput(next.baseUrl);
+      setLocalAiModels(discovered);
+      setLocalAiStatusMsg({
+        ok: true,
+        text:
+          discovered.length > 0
+            ? `เชื่อมต่อสำเร็จ · พบ ${discovered.length} โมเดลพร้อมใช้งาน`
+            : "เชื่อมต่อเซิร์ฟเวอร์สำเร็จ แต่ยังไม่พบโมเดลที่ติดตั้งใน Ollama / LM Studio",
+      });
+    } catch {
+      if (
+        !isMountedRef.current ||
+        controller.signal.aborted ||
+        seq !== localAiProbeSeqRef.current
+      ) {
+        return;
+      }
+      setLocalAiStatusMsg({
+        ok: false,
+        text: "ไม่สามารถเชื่อมต่อ Local AI (Ollama / LM Studio) ได้ กรุณาตรวจสอบว่าเปิดโปรแกรมอยู่",
+      });
+    } finally {
+      if (localAiProbeAbortRef.current === controller) {
+        localAiProbeAbortRef.current = null;
+      }
+      if (isMountedRef.current && seq === localAiProbeSeqRef.current) {
+        setLocalAiProbing(false);
+      }
+    }
+  }
+
+  function handleLocalAiModelChange(model: string) {
+    const next = saveLocalAiSettings({ model });
+    setLocalAiSettings(next);
+  }
+
+  function handleToggleLocalAiFallback() {
+    const next = saveLocalAiSettings({
+      fallbackToGemini: !localAiSettings.fallbackToGemini,
+    });
+    setLocalAiSettings(next);
+  }
+
   const sectionSpacing = mode === "popup" ? "mb-6" : "mb-8";
+  const activeCategoryMeta = activeCategory ? SETTINGS_CATEGORY_MAP[activeCategory] : null;
+
+  function renderCategoryRightMeta(categoryId: SettingsCategoryId) {
+    if (categoryId === "language") {
+      return (
+        <span className="text-xs text-ink-soft dark:text-ink-dark/60 shrink-0">
+          {defaultLanguage}
+        </span>
+      );
+    }
+    if (categoryId === "gemini") {
+      return (
+        <span
+          className={`text-[11px] shrink-0 ${
+            apiStatus === "connected"
+              ? "text-emerald-600 dark:text-emerald-400"
+              : apiStatus === "disconnected"
+                ? "text-vermilion"
+                : "text-ink-soft dark:text-ink-dark/50"
+          }`}
+        >
+          {apiStatus === "connected"
+            ? "เชื่อมต่อแล้ว"
+            : apiStatus === "disconnected"
+              ? "ไม่ได้เชื่อมต่อ"
+              : "..."}
+        </span>
+      );
+    }
+    if (categoryId === "local-cloud") {
+      return (
+        <span
+          className={`text-[11px] shrink-0 px-1.5 py-0.5 rounded-full border ${
+            localAiSettings.enabled
+              ? "border-teal-500/35 bg-teal-500/10 text-teal-700 dark:text-teal-300"
+              : "border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/60"
+          }`}
+        >
+          {localAiSettings.enabled ? "Local AI" : dictEnabled ? "0-Token" : "ปิด"}
+        </span>
+      );
+    }
+    if (categoryId === "desktop") {
+      return (
+        <span className="text-[11px] font-mono text-ink-soft dark:text-ink-dark/60 shrink-0">
+          {appVersion ? `v${appVersion}` : desktop ? "Desktop" : "Web"}
+        </span>
+      );
+    }
+    return null;
+  }
 
   return (
     <>
-      {mode === "page" && (
-        <header className="mb-8">
+      {mode === "page" && !activeCategory && (
+        <header className="mb-6">
           <h1 className="font-display text-2xl text-ink dark:text-ink-dark">Settings</h1>
         </header>
       )}
 
-      <section className={sectionSpacing}>
-        <h2 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50 mb-3">
-          ภาษาเริ่มต้น
-        </h2>
-        <div className="flex gap-2">
-          {(["Japanese", "English"] as const).map((lang) => (
-            <button
-              key={lang}
-              type="button"
-              onClick={() => setLanguage(lang)}
-              className={`kotoba-btn focus-ring text-sm font-medium rounded-full px-4 py-2 border ${
-                defaultLanguage === lang
-                  ? "bg-ai-600 border-ai-600 text-white"
-                  : "border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/60 hover:border-ai-300"
-              }`}
+      {/* Top-Level Category List (iOS-style grouped inset cards using existing gif-refs icons) */}
+      {!activeCategory && (
+        <div className="kotoba-reveal space-y-4">
+          {SETTINGS_CATEGORY_GROUPS.map((group, groupIdx) => (
+            <div
+              key={groupIdx}
+              className="rounded-xl border border-line dark:border-line-dark bg-paper dark:bg-paper-dark divide-y divide-line dark:divide-line-dark overflow-hidden"
             >
-              {lang}
-            </button>
+              {group.map((category) => (
+                <button
+                  key={category.id}
+                  type="button"
+                  onClick={() => setActiveCategory(category.id)}
+                  className="kotoba-btn focus-ring w-full flex items-center gap-3 px-3.5 py-3 text-left hover:bg-surface/80 dark:hover:bg-surface-dark/70 transition-colors"
+                >
+                  <span className="w-9 h-9 rounded-lg overflow-hidden shrink-0 border border-line/70 dark:border-line-dark bg-surface dark:bg-surface-dark flex items-center justify-center">
+                    <SettingsCategoryIcon
+                      src={category.iconUrl}
+                      alt={category.label}
+                      animated={shouldAnimate}
+                    />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-medium text-ink dark:text-ink-dark truncate">
+                      {category.label}
+                    </span>
+                    <span className="block text-[11px] text-ink-soft dark:text-ink-dark/55 truncate mt-0.5">
+                      {category.subtitle}
+                    </span>
+                  </span>
+                  {renderCategoryRightMeta(category.id)}
+                  <ChevronRight
+                    size={16}
+                    className="text-ink-soft/50 dark:text-ink-dark/40 shrink-0"
+                  />
+                </button>
+              ))}
+            </div>
           ))}
+
+          <p className="text-[11px] text-center text-ink-soft/70 dark:text-ink-dark/40 pt-1">
+            Kotoba {appVersion ? `v${appVersion}` : ""} · แตะหมวดหมู่เพื่อตั้งค่า
+          </p>
         </div>
-      </section>
+      )}
 
-      <section className={sectionSpacing}>
-        <h2 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50 mb-3">
-          Personalization
-        </h2>
-        <PersonalizationPanel />
-      </section>
+      {/* Sub-view Header Bar (< Settings | Category Title) */}
+      {activeCategoryMeta && (
+        <div className="kotoba-reveal mb-5 pb-3 border-b border-line dark:border-line-dark flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveCategory(null)}
+            className="kotoba-btn focus-ring inline-flex items-center gap-1 text-xs sm:text-sm font-medium text-ai-600 dark:text-ai-300 hover:text-ai-700 dark:hover:text-ai-200 rounded px-1.5 py-1 -ml-1.5 shrink-0"
+          >
+            <ChevronLeft size={16} />
+            Settings
+          </button>
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="w-6 h-6 rounded-md overflow-hidden shrink-0 border border-line/70 dark:border-line-dark bg-surface dark:bg-surface-dark">
+              <SettingsCategoryIcon
+                src={activeCategoryMeta.iconUrl}
+                alt=""
+                ariaHidden
+                animated={shouldAnimate}
+              />
+            </span>
+            <h2 className="text-sm font-semibold text-ink dark:text-ink-dark truncate">
+              {activeCategoryMeta.label}
+            </h2>
+          </div>
+        </div>
+      )}
 
-      <section className={sectionSpacing}>
-        <h2 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50 mb-3">
-          Motion &amp; Animation
-        </h2>
-        <MotionSettings />
-      </section>
+      {/* Category 1: ภาษาเริ่มต้น */}
+      {activeCategory === "language" && (
+        <section className={`kotoba-reveal ${sectionSpacing}`}>
+          <h3 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50 mb-2.5 px-1">
+            ภาษาเริ่มต้น (Default Source Language)
+          </h3>
+          <div
+            role="radiogroup"
+            aria-label="ภาษาเริ่มต้น"
+            className="rounded-xl border border-line dark:border-line-dark bg-paper dark:bg-paper-dark divide-y divide-line dark:divide-line-dark overflow-hidden"
+          >
+            {(
+              [
+                { id: "Japanese", label: "Japanese", caption: "ภาษาญี่ปุ่น → ไทย" },
+                { id: "English", label: "English", caption: "ภาษาอังกฤษ → ไทย" },
+              ] as const
+            ).map((lang) => {
+              const selected = defaultLanguage === lang.id;
+              return (
+                <button
+                  key={lang.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => setLanguage(lang.id)}
+                  className="kotoba-btn focus-ring w-full flex items-center justify-between gap-3 px-4 py-3 text-left hover:bg-surface/80 dark:hover:bg-surface-dark/70 transition-colors"
+                >
+                  <div>
+                    <span className="block text-sm font-medium text-ink dark:text-ink-dark">
+                      {lang.label}
+                    </span>
+                    <span className="block text-xs text-ink-soft dark:text-ink-dark/55">
+                      {lang.caption}
+                    </span>
+                  </div>
+                  {selected && (
+                    <Check size={17} className="text-ai-600 dark:text-ai-300 shrink-0" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
-      <section className={sectionSpacing}>
-        <h2 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50 mb-3">
+      {/* Category 2: Personalization · Motion & Animation */}
+      {activeCategory === "personalization" && (
+        <div className="kotoba-reveal">
+          <section className={sectionSpacing}>
+            <h3 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50 mb-3">
+              Personalization
+            </h3>
+            <PersonalizationPanel />
+          </section>
+
+          <section className={sectionSpacing}>
+            <h3 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50 mb-3">
+              Motion &amp; Animation
+            </h3>
+            <MotionSettings />
+          </section>
+        </div>
+      )}
+
+      {/* Category 3: Gemini API Configuration */}
+      {activeCategory === "gemini" && (
+      <section className={`kotoba-reveal ${sectionSpacing}`}>
+        <h3 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50 mb-3">
           Gemini API Configuration
-        </h2>
+        </h3>
         <div className="border border-line dark:border-line-dark rounded-lg p-4">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm min-w-0">
@@ -695,12 +1040,16 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
           )}
         </div>
       </section>
+      )}
 
-      {desktop && (
-        <section className={sectionSpacing}>
-          <h2 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50 mb-3">
-            Desktop App
-          </h2>
+      {/* Category 5: Desktop App (+ About Kotoba) */}
+      {activeCategory === "desktop" && (
+        <div className="kotoba-reveal">
+          {desktop ? (
+            <section className={sectionSpacing}>
+              <h3 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50 mb-3">
+                Desktop App
+              </h3>
           <div className="border border-line dark:border-line-dark rounded-lg p-4 space-y-3 text-sm">
             <div className="flex items-center justify-between gap-3">
               <span className="flex items-center gap-2 text-ink dark:text-ink-dark">
@@ -794,12 +1143,22 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
             </div>
           </div>
         </section>
-      )}
+          ) : (
+            <section className={sectionSpacing}>
+              <h3 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50 mb-3">
+                Desktop App
+              </h3>
+              <div className="border border-line dark:border-line-dark rounded-lg p-4 text-xs text-ink-soft dark:text-ink-dark/60 leading-relaxed">
+                การตั้งค่าเฉพาะแอปเดสก์ท็อป (คีย์ลัดจับภาพหน้าจอ, Windows OCR และโฟลเดอร์ข้อมูลผู้ใช้)
+                จะแสดงเมื่อเปิดใช้งานผ่านโปรแกรม Kotoba บน Windows Desktop
+              </div>
+            </section>
+          )}
 
       <section className={sectionSpacing}>
-        <h2 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50 mb-3">
+        <h3 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50 mb-3">
           About Kotoba
-        </h2>
+        </h3>
         <div className="border border-line dark:border-line-dark rounded-lg p-4 space-y-2 text-sm">
           <div className="flex items-center justify-between gap-3">
             <span className="flex items-center gap-2 font-medium text-ink dark:text-ink-dark">
@@ -819,11 +1178,15 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
           </p>
         </div>
       </section>
+        </div>
+      )}
 
-      <section className={sectionSpacing}>
-        <h2 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50 mb-3">
+      {/* Category 4: Local Cloud & Zero-Token Mode */}
+      {activeCategory === "local-cloud" && (
+      <section className={`kotoba-reveal ${sectionSpacing}`}>
+        <h3 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50 mb-3">
           Local Cloud &amp; Zero-Token Mode
-        </h2>
+        </h3>
         <div className="border border-line dark:border-line-dark rounded-lg p-4 mb-3">
           <div className="flex items-start justify-between gap-2">
             <div>
@@ -1025,11 +1388,11 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
               className={`kotoba-btn focus-ring relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
                 dictEnabled
                   ? "bg-ai-600 border-ai-600"
-                  : "bg-line dark:bg-line-dark border-line dark:border-line-dark"
+                  : "bg-slate-300 border-slate-400/80 dark:bg-slate-600/80 dark:border-slate-500"
               }`}
             >
               <span
-                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm ring-1 ring-black/10 transition-transform ${
                   dictEnabled ? "translate-x-4" : "translate-x-0.5"
                 }`}
               />
@@ -1202,12 +1565,247 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
           onChanged={() => void refreshDictStats()}
           dictionaryEnabled={dictEnabled}
         />
-      </section>
 
-      <section>
-        <h2 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50 mb-3">
+        {/* Local AI Engine (Zero-Token Mode) Card */}
+        <div className="border border-line dark:border-line-dark rounded-lg p-4 mt-3">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <p className="text-sm text-ink dark:text-ink-dark flex items-center gap-1.5">
+                <Cpu size={14} className="text-ai-600 dark:text-ai-300" />
+                Local AI Engine (Ollama / LM Studio)
+              </p>
+              <p className="text-xs text-ink-soft dark:text-ink-dark/50 mt-1">
+                ใช้คอมพิวเตอร์ของคุณแปลประโยคยาวและคำศัพท์ใหม่แบบออฟไลน์ (0 Token) ผ่าน{" "}
+                <code className="font-mono text-[11px]">127.0.0.1</code> /{" "}
+                <code className="font-mono text-[11px]">localhost</code>
+              </p>
+            </div>
+            <span className="shrink-0 text-[10px] px-2 py-0.5 rounded-full border border-teal-500/30 bg-teal-500/10 text-teal-700 dark:text-teal-300 font-medium">
+              Zero-Token
+            </span>
+          </div>
+
+          {/* Master ON/OFF Toggle */}
+          <div className="mt-3 flex items-center justify-between gap-3 rounded bg-surface dark:bg-surface-dark/70 border border-line/70 dark:border-line-dark px-3 py-2">
+            <div>
+              <span className="text-xs font-medium text-ink dark:text-ink-dark block">
+                เปิดใช้งาน Local AI Mode (Zero-Token)
+              </span>
+              <span className="text-[11px] text-ink-soft dark:text-ink-dark/55">
+                {localAiSettings.enabled
+                  ? "กำลังใช้โมเดล AI ในเครื่องสำหรับประโยคที่ไม่พบในแคช/พจนานุกรม"
+                  : "ปิดอยู่ — แปลประโยคใหม่ด้วย Gemini API ตามปกติ (ไม่กิน RAM/GPU เพิ่ม)"}
+              </span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={localAiSettings.enabled}
+              aria-label="เปิดใช้งาน Local AI Mode (Zero-Token)"
+              onClick={handleToggleLocalAiEnabled}
+              className={`kotoba-btn focus-ring relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+                localAiSettings.enabled
+                  ? "bg-ai-600 border-ai-600"
+                  : "bg-slate-300 border-slate-400/80 dark:bg-slate-600/80 dark:border-slate-500"
+              }`}
+            >
+              <span
+                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm ring-1 ring-black/10 transition-transform ${
+                  localAiSettings.enabled ? "translate-x-4" : "translate-x-0.5"
+                }`}
+              />
+            </button>
+          </div>
+
+          {/* Provider Presets */}
+          <div className="mt-3">
+            <p className="text-[11px] text-ink-soft dark:text-ink-dark/55 mb-1.5">
+              โปรแกรมรันโมเดลในเครื่อง (Preset)
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  { id: "ollama", label: "Ollama (11434)" },
+                  { id: "lmstudio", label: "LM Studio (1234)" },
+                  { id: "custom", label: "Custom Localhost" },
+                ] as const
+              ).map((preset) => {
+                const active = localAiSettings.preset === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => handleSelectLocalAiPreset(preset.id)}
+                    className={`kotoba-btn focus-ring text-xs px-3 py-1.5 rounded border transition-colors ${
+                      active
+                        ? "bg-ai-600 text-white border-ai-600 font-medium"
+                        : "border-line dark:border-line-dark text-ink dark:text-ink-dark hover:bg-surface dark:hover:bg-surface-dark"
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Loopback Endpoint URL & Connection Test */}
+          <div className="mt-3 space-y-1.5">
+            <label
+              htmlFor="local-ai-endpoint-input"
+              className="block text-[11px] text-ink-soft dark:text-ink-dark/55"
+            >
+              ที่อยู่เซิร์ฟเวอร์ในเครื่อง (รองรับเฉพาะ http://127.0.0.1:&lt;port&gt; หรือ
+              http://localhost:&lt;port&gt;)
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                id="local-ai-endpoint-input"
+                type="text"
+                value={localAiUrlInput}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setLocalAiUrlInput(val);
+                  if (localAiSettings.preset !== "custom") {
+                    setLocalAiSettings(saveLocalAiSettings({ preset: "custom" }));
+                  }
+                }}
+                placeholder={LOCAL_AI_PRESETS.ollama}
+                spellCheck={false}
+                className="focus-ring flex-1 min-w-[200px] text-xs font-mono bg-surface dark:bg-surface-dark/70 border border-line dark:border-line-dark rounded px-2.5 py-1.5 text-ink dark:text-ink-dark"
+              />
+              <button
+                type="button"
+                disabled={localAiProbing}
+                onClick={() => void handleTestLocalAiConnection()}
+                className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium text-ai-700 dark:text-ai-200 border border-ai-300 dark:border-ai-500 rounded px-3 py-1.5 hover:bg-ai-50 dark:hover:bg-ai-700/20 disabled:opacity-50"
+              >
+                {localAiProbing ? (
+                  <Loader2 size={13} className="animate-spin" />
+                ) : (
+                  <Wifi size={13} />
+                )}
+                {localAiProbing
+                  ? "กำลังตรวจสอบการเชื่อมต่อ..."
+                  : "ทดสอบการเชื่อมต่อ & โหลดรายชื่อโมเดล"}
+              </button>
+            </div>
+
+            {localAiStatusMsg && (
+              <div
+                className={`kotoba-reveal mt-1.5 flex items-start gap-1.5 rounded border px-2.5 py-1.5 text-xs ${
+                  localAiStatusMsg.ok
+                    ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                    : "border-vermilion/35 bg-vermilion/10 text-vermilion"
+                }`}
+              >
+                {localAiStatusMsg.ok ? (
+                  <CheckCircle2 size={13} className="shrink-0 mt-0.5" />
+                ) : (
+                  <AlertTriangle size={13} className="shrink-0 mt-0.5" />
+                )}
+                <span>{localAiStatusMsg.text}</span>
+              </div>
+            )}
+          </div>
+
+          {/* Model Selection */}
+          <div className="mt-3 space-y-1.5">
+            <label
+              htmlFor="local-ai-model-select"
+              className="block text-[11px] text-ink-soft dark:text-ink-dark/55"
+            >
+              โมเดลที่ใช้แปล (Model)
+            </label>
+            {localAiModels.length > 0 ? (
+              <select
+                id="local-ai-model-select"
+                value={localAiSettings.model}
+                onChange={(e) => handleLocalAiModelChange(e.target.value)}
+                className="focus-ring w-full text-xs font-mono bg-surface dark:bg-surface-dark/70 border border-line dark:border-line-dark rounded px-2.5 py-1.5 text-ink dark:text-ink-dark"
+              >
+                <option value="">-- เลือกโมเดล --</option>
+                {localAiSettings.model &&
+                  !localAiModels.includes(localAiSettings.model) && (
+                    <option value={localAiSettings.model}>
+                      {localAiSettings.model} (บันทึกไว้ก่อนหน้า)
+                    </option>
+                  )}
+                {localAiModels.map((modelId) => (
+                  <option key={modelId} value={modelId}>
+                    {modelId}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                id="local-ai-model-select"
+                type="text"
+                value={localAiSettings.model}
+                onChange={(e) => handleLocalAiModelChange(e.target.value)}
+                placeholder="กดทดสอบการเชื่อมต่อเพื่อโหลดรายชื่อ หรือพิมพ์ชื่อโมเดล เช่น gemma3:12b"
+                spellCheck={false}
+                className="focus-ring w-full text-xs font-mono bg-surface dark:bg-surface-dark/70 border border-line dark:border-line-dark rounded px-2.5 py-1.5 text-ink dark:text-ink-dark"
+              />
+            )}
+          </div>
+
+          {/* Explicit Gemini Fallback Toggle (Default OFF) */}
+          <div className="mt-3 flex items-center justify-between gap-3 rounded bg-surface dark:bg-surface-dark/70 border border-line/70 dark:border-line-dark px-3 py-2">
+            <div>
+              <span className="text-xs font-medium text-ink dark:text-ink-dark block">
+                สลับไปใช้ Gemini API อัตโนมัติเมื่อ Local AI ไม่ตอบสนอง
+              </span>
+              <span className="text-[11px] text-ink-soft dark:text-ink-dark/55">
+                ค่าเริ่มต้นคือ ปิด (Zero-Token เข้มงวด — จะไม่ใช้โควตา Gemini โดยไม่แจ้งเตือนหากไม่ได้เปิด
+                Ollama / LM Studio)
+              </span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={localAiSettings.fallbackToGemini}
+              aria-label="สลับไปใช้ Gemini API อัตโนมัติเมื่อ Local AI ไม่ตอบสนอง"
+              onClick={handleToggleLocalAiFallback}
+              className={`kotoba-btn focus-ring relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+                localAiSettings.fallbackToGemini
+                  ? "bg-ai-600 border-ai-600"
+                  : "bg-slate-300 border-slate-400/80 dark:bg-slate-600/80 dark:border-slate-500"
+              }`}
+            >
+              <span
+                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm ring-1 ring-black/10 transition-transform ${
+                  localAiSettings.fallbackToGemini ? "translate-x-4" : "translate-x-0.5"
+                }`}
+              />
+            </button>
+          </div>
+
+          {/* View Hardware Recommendations Action */}
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setLocalAiHardwareModal("info")}
+              className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium text-ink dark:text-ink-dark border border-line dark:border-line-dark rounded px-3 py-1.5 hover:bg-surface dark:hover:bg-surface-dark"
+            >
+              <Info size={13} /> ดูสเปกคอมที่แนะนำ (3 ระดับ)
+            </button>
+            {localAiSettings.enabled && !localAiSettings.model.trim() && (
+              <span className="text-[11px] text-amber-600 dark:text-amber-400">
+                ยังไม่ได้เลือกโมเดล — กรุณากดโหลดรายชื่อโมเดลก่อนใช้งาน
+              </span>
+            )}
+          </div>
+        </div>
+      </section>
+      )}
+
+      {/* Category 6: Data */}
+      {activeCategory === "data" && (
+      <section className="kotoba-reveal">
+        <h3 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50 mb-3">
           Data
-        </h2>
+        </h3>
         {canClearOcrCache && (
           <div className="border border-line dark:border-line-dark rounded-lg p-4 mb-3">
             <p className="text-sm text-ink dark:text-ink-dark">
@@ -1301,6 +1899,15 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
           )}
         </div>
       </section>
+      )}
+
+      <LocalAiHardwareModal
+        open={localAiHardwareModal !== null}
+        mode={localAiHardwareModal ?? "info"}
+        hardwareInfo={systemHardwareInfo}
+        onClose={() => setLocalAiHardwareModal(null)}
+        onConfirmEnable={handleConfirmEnableLocalAi}
+      />
     </>
   );
 }

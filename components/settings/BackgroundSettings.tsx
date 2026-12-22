@@ -168,15 +168,15 @@ export default function BackgroundSettings() {
           onClick={() =>
             updatePersonalization({ overlayEnabled: !personalization.overlayEnabled })
           }
-          className={`kotoba-switch focus-ring relative inline-flex h-5 w-9 shrink-0 items-center rounded-full ${
+          className={`kotoba-switch focus-ring relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border ${
             personalization.overlayEnabled
-              ? "bg-ai-600"
-              : "bg-line dark:bg-line-dark"
+              ? "bg-ai-600 border-ai-600"
+              : "bg-slate-300 border-slate-400/80 dark:bg-slate-600/80 dark:border-slate-500"
           }`}
         >
           <span
-            className={`kotoba-switch-thumb inline-block h-3.5 w-3.5 rounded-full bg-white shadow ${
-              personalization.overlayEnabled ? "translate-x-[18px]" : "translate-x-[3px]"
+            className={`kotoba-switch-thumb inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm ring-1 ring-black/10 ${
+              personalization.overlayEnabled ? "translate-x-[17px]" : "translate-x-[2px]"
             }`}
           />
         </button>

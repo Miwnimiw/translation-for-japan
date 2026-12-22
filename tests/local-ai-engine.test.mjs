@@ -993,3 +993,121 @@ test("Stage C UI helpers format badges, extract cache model tags, build payloads
     assert.ok(src.includes("buildTranslateRequestPayload("), `${label} must use buildTranslateRequestPayload`);
   }
 });
+
+// ─── 7. Stage D Hardware IPC, Modal Gating & Settings Integration ────────────
+
+test("Stage D: readSystemHardwareInfoSafe & formatSystemHardwareSummary handle Electron, browser, and malformed IPC safely", async () => {
+  const localUi = loadTsModule("lib/local-ai-ui.ts");
+
+  // Electron IPC returning valid coarse metrics
+  const electronInfo = await localUi.readSystemHardwareInfoSafe({
+    getSystemHardwareInfo: async () => ({ totalRamGb: 32, cpuCores: 16, platform: "win32" }),
+  });
+  assert.deepEqual(toHostRealm(electronInfo), {
+    totalRamGb: 32,
+    cpuCores: 16,
+    platform: "win32",
+  });
+  assert.equal(
+    localUi.formatSystemHardwareSummary(electronInfo),
+    "เครื่องนี้ตรวจพบ: RAM 32 GB · CPU 16 คอร์"
+  );
+
+  // Browser environment (no electronAPI or missing method) -> null, never throws
+  assert.equal(await localUi.readSystemHardwareInfoSafe(undefined), null);
+  assert.equal(await localUi.readSystemHardwareInfoSafe(null), null);
+  assert.equal(await localUi.readSystemHardwareInfoSafe({}), null);
+  assert.equal(localUi.formatSystemHardwareSummary(null), null);
+
+  // Rejecting IPC or malformed values -> safe null fallback
+  assert.equal(
+    await localUi.readSystemHardwareInfoSafe({
+      getSystemHardwareInfo: async () => {
+        throw new Error("IPC unavailable");
+      },
+    }),
+    null
+  );
+  assert.equal(
+    await localUi.readSystemHardwareInfoSafe({
+      getSystemHardwareInfo: async () => ({ totalRamGb: 0, cpuCores: 8, platform: "win32" }),
+    }),
+    null
+  );
+  assert.equal(
+    await localUi.readSystemHardwareInfoSafe({
+      getSystemHardwareInfo: async () => ({ totalRamGb: Number.NaN, cpuCores: -2, platform: "" }),
+    }),
+    null
+  );
+
+  // Verify the 3 advisory tiers are present with required Minimum / Recommended / Best specs
+  const tiers = toHostRealm(localUi.LOCAL_AI_HARDWARE_TIERS);
+  assert.equal(tiers.length, 3);
+  assert.deepEqual(
+    tiers.map((t) => [t.id, t.ram, t.storage]),
+    [
+      ["minimum", "16 GB", "10 GB SSD"],
+      ["recommended", "32 GB", "25 GB NVMe"],
+      ["best", "64 GB", "50 GB+ NVMe"],
+    ]
+  );
+});
+
+test("Stage D: first-time modal confirmation gating, preset persistence, and Electron/Settings wiring guards", () => {
+  const mem = createMemoryStorage();
+  const settingsMod = loadTsModule("lib/local-ai-settings.ts", {
+    window: { localStorage: mem },
+  });
+
+  // 1. Fresh state: enabling triggers first-time modal; canceling keeps enabled=false
+  const initial = settingsMod.getLocalAiSettings();
+  assert.equal(initial.enabled, false);
+  assert.equal(initial.fallbackToGemini, false);
+  assert.equal(initial.warningAcknowledged, false);
+  assert.equal(settingsMod.shouldShowLocalAiHardwareWarning(initial, true), true);
+
+  // 2. Confirming modal acknowledges warning and enables Local AI
+  const afterConfirm = settingsMod.saveLocalAiSettings({
+    warningAcknowledged: true,
+    enabled: true,
+  });
+  assert.equal(afterConfirm.enabled, true);
+  assert.equal(afterConfirm.warningAcknowledged, true);
+
+  // 3. Disabling and re-enabling does NOT re-trigger the first-time modal
+  const afterDisable = settingsMod.saveLocalAiSettings({ enabled: false });
+  assert.equal(afterDisable.enabled, false);
+  assert.equal(settingsMod.shouldShowLocalAiHardwareWarning(afterDisable, true), false);
+
+  // 4. Presets switch URL cleanly; invalid custom URL never persists non-loopback host
+  const lm = settingsMod.saveLocalAiSettings({ preset: "lmstudio" });
+  assert.equal(lm.baseUrl, "http://127.0.0.1:1234");
+  const badCustom = settingsMod.saveLocalAiSettings({
+    preset: "custom",
+    baseUrl: "https://remote.example.com:443",
+  });
+  assert.equal(badCustom.baseUrl, "http://127.0.0.1:11434");
+
+  // 5. Fallback toggle persists explicitly and remains false by default
+  assert.equal(settingsMod.getLocalAiSettings().fallbackToGemini, false);
+  assert.equal(settingsMod.saveLocalAiSettings({ fallbackToGemini: true }).fallbackToGemini, true);
+  assert.equal(settingsMod.saveLocalAiSettings({ fallbackToGemini: false }).fallbackToGemini, false);
+
+  // 6. Wiring guards for Electron IPC, Hardware Modal, and SettingsPanel
+  const mainSrc = fs.readFileSync(path.resolve("electron/main.ts"), "utf-8");
+  const preloadSrc = fs.readFileSync(path.resolve("electron/preload.ts"), "utf-8");
+  const dtsSrc = fs.readFileSync(path.resolve("types/electron.d.ts"), "utf-8");
+  const modalSrc = fs.readFileSync(path.resolve("components/LocalAiHardwareModal.tsx"), "utf-8");
+  const settingsSrc = fs.readFileSync(path.resolve("components/SettingsPanel.tsx"), "utf-8");
+
+  assert.ok(mainSrc.includes('ipcMain.handle("get-system-hardware-info"'), "electron/main.ts must register get-system-hardware-info");
+  assert.ok(mainSrc.includes("if (!fromApp(event)) return null;"), "get-system-hardware-info must gate on fromApp(event)");
+  assert.ok(preloadSrc.includes('ipcRenderer.invoke("get-system-hardware-info")'), "electron/preload.ts must expose getSystemHardwareInfo");
+  assert.ok(dtsSrc.includes("getSystemHardwareInfo?:"), "types/electron.d.ts must declare optional getSystemHardwareInfo");
+  assert.ok(modalSrc.includes('role="dialog"') && modalSrc.includes('aria-modal="true"'), "LocalAiHardwareModal must be accessible dialog");
+  assert.ok(modalSrc.includes("createPortal("), "LocalAiHardwareModal must use createPortal");
+  assert.ok(settingsSrc.includes("/api/local-llm/status"), "SettingsPanel must probe /api/local-llm/status");
+  assert.ok(settingsSrc.includes("shouldShowLocalAiHardwareWarning("), "SettingsPanel must gate first enable via shouldShowLocalAiHardwareWarning");
+  assert.ok(settingsSrc.includes("<LocalAiHardwareModal"), "SettingsPanel must render LocalAiHardwareModal");
+});

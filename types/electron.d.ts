@@ -64,6 +64,12 @@ declare global {
     error?: string;
   }
 
+  interface DesktopSystemHardwareInfo {
+    totalRamGb: number;
+    cpuCores: number;
+    platform: string;
+  }
+
   interface ElectronAPI {
     /** Copy text to system clipboard */
     copyToClipboard: (text: string) => Promise<boolean>;
@@ -127,6 +133,9 @@ declare global {
 
     /** Desktop runtime info (never includes the API key itself). */
     getDesktopStatus: () => Promise<DesktopStatus | null>;
+
+    /** Read-only coarse host hardware metrics (RAM GB, CPU core count, platform). */
+    getSystemHardwareInfo?: () => Promise<DesktopSystemHardwareInfo | null>;
 
     /** Save the Gemini API key (encrypted, main process only). */
     setGeminiApiKey: (key: string) => Promise<DesktopKeyResult>;

@@ -56,6 +56,12 @@ interface WindowsOcrLanguageStatus {
   error?: string;
 }
 
+interface SystemHardwareInfo {
+  totalRamGb: number;
+  cpuCores: number;
+  platform: string;
+}
+
 // ─── Expose safe API to renderer (Next.js pages) ──────────────────────────────
 // The Gemini API key is write-only from the renderer's point of view: it can be
 // saved or cleared, but is never returned to the page.
@@ -153,6 +159,10 @@ contextBridge.exposeInMainWorld("electronAPI", {
   /** Desktop runtime info (version, data folder, shortcut + API key status). */
   getDesktopStatus: (): Promise<DesktopStatus | null> =>
     ipcRenderer.invoke("get-desktop-status"),
+
+  /** Read-only coarse host hardware metrics (RAM GB, CPU core count, platform). */
+  getSystemHardwareInfo: (): Promise<SystemHardwareInfo | null> =>
+    ipcRenderer.invoke("get-system-hardware-info"),
 
   /** Save the Gemini API key (encrypted in the user data folder). */
   setGeminiApiKey: (key: string): Promise<KeyResult> =>

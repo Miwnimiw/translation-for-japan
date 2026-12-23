@@ -27,6 +27,8 @@ electron_1.contextBridge.exposeInMainWorld("electronAPI", {
     clearRetainedOcrCrop: () => electron_1.ipcRenderer.invoke("clear-retained-ocr-crop"),
     /** Re-run Gemini AI Vision on the latest retained crop in main process. */
     rereadOcrJob: () => electron_1.ipcRenderer.invoke("reread-ocr-job"),
+    /** Run Desktop OCR pipeline (Windows OCR / Auto / Gemini + disk cache) on uploaded image bytes. */
+    runOcrOnImageBuffer: (bytes, mimeType) => electron_1.ipcRenderer.invoke("run-ocr-on-image-buffer", bytes, mimeType),
     /** Clear only the app's own persistent OCR image-text cache file (no arguments/paths). */
     clearOcrCache: () => electron_1.ipcRenderer.invoke("clear-ocr-cache"),
     /** Inspect Windows WinRT OCR availability & installed language packs. */
@@ -69,6 +71,10 @@ electron_1.contextBridge.exposeInMainWorld("electronAPI", {
     setGeminiApiKey: (key) => electron_1.ipcRenderer.invoke("set-gemini-api-key", key),
     /** Remove the saved Gemini API key. */
     clearGeminiApiKey: () => electron_1.ipcRenderer.invoke("clear-gemini-api-key"),
+    /** Save a non-Gemini Cloud AI API key (DPAPI encrypted, write-only from renderer). */
+    setCloudApiKey: (provider, key) => electron_1.ipcRenderer.invoke("set-cloud-api-key", provider, key),
+    /** Remove a saved non-Gemini Cloud AI API key. */
+    clearCloudApiKey: (provider) => electron_1.ipcRenderer.invoke("clear-cloud-api-key", provider),
     /** Open the user data folder in Explorer. */
     openUserDataFolder: () => electron_1.ipcRenderer.invoke("open-user-data-folder"),
     /** Check if running inside Electron */

@@ -36,6 +36,7 @@ import {
   computeCropRect,
   selectDisplaySource,
   computeClampedDimensions,
+  computeContentBoundingBox,
   computeWindowsOcrDimensions,
   chooseCropEncoding,
   CROP_MAX_LONGEST_EDGE_PX,
@@ -129,6 +130,7 @@ if (!USER_DATA_CONFIG.isTemporarySmokeProfile) {
 
 const SETTINGS_FILE = path.join(USER_DATA, "settings.json");
 const API_KEY_FILE = path.join(USER_DATA, "gemini-key.bin");
+const CLOUD_KEYS_FILE = path.join(USER_DATA, "cloud-ai-keys.bin");
 const OCR_CACHE_FILE = path.join(USER_DATA, "ocr-cache.json");
 const GEMINI_OCR_CACHE_MODEL_VERSION = "gemini-ocr-v3";
 const WIN_OCR_CACHE_MODEL_VERSION = "winrt-v1";
@@ -180,12 +182,12 @@ const DEFAULT_SETTINGS: AppSettings = {
   shortcut: "CommandOrControl+Shift+E",
   startWithWindows: false,
   minimizeToTray: true,
-  ocrEngine: "gemini",
+  ocrEngine: "auto",
   defaultLanguage: "Japanese",
 };
 
 function normalizeOcrEngine(raw: unknown): OcrEngineSetting {
-  return raw === "auto" || raw === "windows" || raw === "gemini" ? raw : "gemini";
+  return raw === "auto" || raw === "windows" || raw === "gemini" ? raw : "auto";
 }
 
 function normalizePreferredLanguage(raw: unknown): PreferredLanguageSetting {
@@ -277,6 +279,128 @@ function resolveApiKey(): { key: string | null; source: KeySource } {
   return { key: null, source: "none" };
 }
 
+// ─── Multi-Provider Cloud API keys (stored in userData, encrypted with Windows DPAPI) ───
+type CloudKeyProviderId = "openai" | "openrouter" | "groq" | "deepseek" | "anthropic" | "custom";
+
+const CLOUD_KEY_PROVIDERS: readonly CloudKeyProviderId[] = [
+  "openai",
+  "openrouter",
+  "groq",
+  "deepseek",
+  "anthropic",
+  "custom",
+];
+
+const CLOUD_KEY_ENV_MAP: Record<CloudKeyProviderId, { kotoba: string; std: string }> = {
+  openai: { kotoba: "KOTOBA_CLOUD_KEY_OPENAI", std: "OPENAI_API_KEY" },
+  openrouter: { kotoba: "KOTOBA_CLOUD_KEY_OPENROUTER", std: "OPENROUTER_API_KEY" },
+  groq: { kotoba: "KOTOBA_CLOUD_KEY_GROQ", std: "GROQ_API_KEY" },
+  deepseek: { kotoba: "KOTOBA_CLOUD_KEY_DEEPSEEK", std: "DEEPSEEK_API_KEY" },
+  anthropic: { kotoba: "KOTOBA_CLOUD_KEY_ANTHROPIC", std: "ANTHROPIC_API_KEY" },
+  custom: { kotoba: "KOTOBA_CLOUD_KEY_CUSTOM", std: "CUSTOM_AI_API_KEY" },
+};
+
+function isCloudKeyProviderId(value: unknown): value is CloudKeyProviderId {
+  return typeof value === "string" && Object.prototype.hasOwnProperty.call(CLOUD_KEY_ENV_MAP, value);
+}
+
+function readSavedCloudApiKeys(): Partial<Record<CloudKeyProviderId, string>> {
+  try {
+    if (!fs.existsSync(CLOUD_KEYS_FILE)) return {};
+    if (!safeStorage.isEncryptionAvailable()) {
+      console.error("[Kotoba] safeStorage encryption is unavailable; cannot read saved cloud API keys.");
+      return {};
+    }
+    const buf = fs.readFileSync(CLOUD_KEYS_FILE);
+    const decrypted = safeStorage.decryptString(buf);
+    const parsed = JSON.parse(decrypted) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Partial<Record<CloudKeyProviderId, string>> = {};
+    for (const id of CLOUD_KEY_PROVIDERS) {
+      const val = (parsed as Record<string, unknown>)[id];
+      if (typeof val === "string" && val.trim()) {
+        out[id] = val.trim();
+      }
+    }
+    return out;
+  } catch (err) {
+    console.error(
+      "[Kotoba] Could not decrypt saved cloud API keys:",
+      err instanceof Error ? err.message : "decrypt_error"
+    );
+    return {};
+  }
+}
+
+function writeSavedCloudApiKeys(keys: Partial<Record<CloudKeyProviderId, string>>): void {
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error(
+      "ระบบเข้ารหัสของ Windows (safeStorage) ไม่พร้อมใช้งาน ไม่สามารถบันทึก API Key แบบไม่เข้ารหัสได้"
+    );
+  }
+  const clean: Partial<Record<CloudKeyProviderId, string>> = {};
+  for (const id of CLOUD_KEY_PROVIDERS) {
+    const val = keys[id];
+    if (typeof val === "string" && val.trim()) {
+      clean[id] = val.trim();
+    }
+  }
+  if (Object.keys(clean).length === 0) {
+    fs.rmSync(CLOUD_KEYS_FILE, { force: true });
+    return;
+  }
+  const encrypted = safeStorage.encryptString(JSON.stringify(clean));
+  fs.writeFileSync(CLOUD_KEYS_FILE, encrypted);
+}
+
+function readEnvFileVar(varName: string): string | null {
+  if (app.isPackaged || !IS_DEV) return null;
+  const envLocal = path.join(PROJECT_ROOT, ".env.local");
+  if (!fs.existsSync(envLocal)) return null;
+  const prefix = `${varName}=`;
+  const match = fs
+    .readFileSync(envLocal, "utf-8")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l.startsWith(prefix));
+  const value = match?.slice(prefix.length).trim();
+  return value || null;
+}
+
+function resolveAllCloudApiKeys(): {
+  keys: Record<CloudKeyProviderId, string | null>;
+  statuses: Record<CloudKeyProviderId, { configured: boolean; source: KeySource }>;
+} {
+  const saved = readSavedCloudApiKeys();
+  const keys = {} as Record<CloudKeyProviderId, string | null>;
+  const statuses = {} as Record<CloudKeyProviderId, { configured: boolean; source: KeySource }>;
+
+  for (const id of CLOUD_KEY_PROVIDERS) {
+    const envNames = CLOUD_KEY_ENV_MAP[id];
+    if (saved[id]) {
+      keys[id] = saved[id]!;
+      statuses[id] = { configured: true, source: "saved" };
+      continue;
+    }
+    const fromEnv = process.env[envNames.kotoba]?.trim() || process.env[envNames.std]?.trim() || "";
+    if (fromEnv) {
+      keys[id] = fromEnv;
+      statuses[id] = { configured: true, source: "environment" };
+      continue;
+    }
+    const fromFile = readEnvFileVar(envNames.kotoba) || readEnvFileVar(envNames.std);
+    if (fromFile) {
+      keys[id] = fromFile;
+      statuses[id] = { configured: true, source: "env-file" };
+      continue;
+    }
+    keys[id] = null;
+    statuses[id] = { configured: false, source: "none" };
+  }
+
+  return { keys, statuses };
+}
+
 // ─── Logging ──────────────────────────────────────────────────────────────────
 const serverLogTail: string[] = [];
 function logServer(chunk: string): void {
@@ -308,6 +432,15 @@ function isPortFree(port: number): Promise<boolean> {
       .once("listening", () => tester.close(() => resolve(true)))
       .listen(port, SERVER_HOST);
   });
+}
+
+async function waitForPortFree(port: number, timeoutMs = 5_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await isPortFree(port)) return true;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return isPortFree(port);
 }
 
 function probe(url: string): Promise<boolean> {
@@ -355,7 +488,7 @@ async function startNextServer(): Promise<void> {
     );
   }
 
-  if (!(await isPortFree(NEXT_PORT))) {
+  if (!(await waitForPortFree(NEXT_PORT, 5_000))) {
     throw new PortInUseError(
       `Port ${NEXT_PORT} is already in use by another program.\n` +
         `พอร์ต ${NEXT_PORT} ถูกโปรแกรมอื่นใช้งานอยู่ กรุณาปิดโปรแกรมนั้นแล้วลองใหม่`
@@ -363,6 +496,7 @@ async function startNextServer(): Promise<void> {
   }
 
   const { key } = resolveApiKey();
+  const { keys: cloudKeys } = resolveAllCloudApiKeys();
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (typeof v === "string") env[k] = v;
   Object.assign(env, {
@@ -374,6 +508,12 @@ async function startNextServer(): Promise<void> {
   delete env.ELECTRON_RUN_AS_NODE;
   if (key) env.GEMINI_API_KEY = key;
   else delete env.GEMINI_API_KEY;
+  for (const id of CLOUD_KEY_PROVIDERS) {
+    const envNames = CLOUD_KEY_ENV_MAP[id];
+    const resolvedVal = cloudKeys[id];
+    if (resolvedVal) env[envNames.kotoba] = resolvedVal;
+    else delete env[envNames.kotoba];
+  }
 
   logServer(`\n=== ${new Date().toISOString()} starting ${entry} ===\n`);
   serverStopping = false;
@@ -423,17 +563,31 @@ function stopNextServer(): Promise<void> {
   if (!proc) return Promise.resolve();
   serverStopping = true;
   return new Promise((resolve) => {
-    const done = () => resolve();
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve();
+    };
     proc.once("exit", done);
     proc.kill();
-    setTimeout(done, 3000);
+    timer = setTimeout(done, 3000);
   });
 }
 
+let serverRestartQueue: Promise<void> = Promise.resolve();
+
 async function restartNextServer(): Promise<void> {
   if (IS_DEV) return;
-  await stopNextServer();
-  await startNextServer();
+  const run = serverRestartQueue.then(async () => {
+    await stopNextServer();
+    await waitForPortFree(NEXT_PORT, 5_000);
+    await startNextServer();
+  });
+  serverRestartQueue = run.catch(() => {});
+  return run;
 }
 
 // ─── Main Window ──────────────────────────────────────────────────────────────
@@ -444,7 +598,19 @@ display:flex;align-items:center;justify-content:center}.w{text-align:center}.k{f
 <div class="s">Kotoba กำลังเริ่มต้น…</div></div></body></html>`;
 
 function isAppUrl(url: string): boolean {
-  return url === NEXT_URL || url.startsWith(NEXT_URL + "/");
+  if (url === NEXT_URL || url.startsWith(NEXT_URL + "/") || url.startsWith(NEXT_URL + "?")) {
+    return true;
+  }
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.protocol === "http:" &&
+      (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") &&
+      Number(parsed.port || 80) === NEXT_PORT
+    );
+  } catch {
+    return false;
+  }
 }
 
 function createMainWindow(): BrowserWindow {
@@ -470,6 +636,26 @@ function createMainWindow(): BrowserWindow {
 
   win.once("ready-to-show", () => {
     win.show();
+  });
+
+  // Enable native right-click Cut/Copy/Paste context menu on inputs and textareas
+  win.webContents.on("context-menu", (_event, params) => {
+    if (!params.isEditable && !params.selectionText) return;
+    const template: Electron.MenuItemConstructorOptions[] = [];
+    if (params.isEditable) {
+      template.push(
+        { label: "Cut", role: "cut", enabled: params.editFlags.canCut },
+        { label: "Copy", role: "copy", enabled: params.editFlags.canCopy },
+        { label: "Paste", role: "paste", enabled: params.editFlags.canPaste },
+        { type: "separator" },
+        { label: "Select All", role: "selectAll", enabled: params.editFlags.canSelectAll }
+      );
+    } else if (params.selectionText) {
+      template.push({ label: "Copy", role: "copy" });
+    }
+    if (template.length > 0) {
+      Menu.buildFromTemplate(template).popup({ window: win });
+    }
   });
 
   // Keep the window on the app; open external links in the default browser.
@@ -1037,6 +1223,170 @@ function deliverOcrRoute(): void {
   }
 }
 
+const MAX_UPLOAD_OCR_BUFFER_BYTES = 8 * 1024 * 1024;
+const ALLOWED_UPLOAD_OCR_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+]);
+
+interface PreparedOcrJobInput {
+  ok: true;
+  crop: {
+    buffer: Buffer;
+    mimeType: "image/png" | "image/jpeg";
+    filename: string;
+    width: number;
+    height: number;
+    capturedAt: number;
+    sha256: string;
+  };
+  initialEngine: "windows" | "gemini";
+  localPngBuffer?: Buffer;
+}
+
+type PrepareOcrResult =
+  | PreparedOcrJobInput
+  | { ok: false; blank: true; message: string }
+  | { ok: false; blank: false; message: string };
+
+/**
+ * Shared OCR crop pipeline used by both desktop screen capture and Desktop image uploads:
+ * 1) Original-pixel blank/flat guard
+ * 2) Lossless Windows WinRT OCR candidate PNG (when engine !== "gemini")
+ * 3) Clamped Gemini-ready PNG/JPEG crop + SHA-256 cache hash
+ */
+function prepareNativeImageForOcr(rawCroppedImage: Electron.NativeImage): PrepareOcrResult {
+  if (rawCroppedImage.isEmpty()) {
+    return { ok: false, blank: false, message: "ไม่สามารถอ่านข้อมูลรูปภาพได้" };
+  }
+  const croppedSize = rawCroppedImage.getSize();
+  if (croppedSize.width <= 0 || croppedSize.height <= 0) {
+    return { ok: false, blank: false, message: "ขนาดรูปภาพไม่ถูกต้อง" };
+  }
+
+  // Original-pixel blank/flat/gradient/border-only guard + conservative uniform-margin auto-trim
+  let workingImage: Electron.NativeImage = rawCroppedImage;
+  let workingSize = croppedSize;
+  try {
+    const rawBitmap = rawCroppedImage.toBitmap();
+    const blankMetrics = detectBlankFromPixels(
+      rawBitmap,
+      "bgra",
+      croppedSize.width,
+      croppedSize.height
+    );
+    if (blankMetrics.isLikelyBlank) {
+      return {
+        ok: false,
+        blank: true,
+        message: "พื้นที่ที่เลือกไม่มีข้อความ (ภาพพื้นหลังเรียบ) กรุณาลากเลือกบริเวณที่มีตัวหนังสือ",
+      };
+    }
+
+    const contentBox = computeContentBoundingBox(
+      rawBitmap,
+      "bgra",
+      croppedSize.width,
+      croppedSize.height
+    );
+    if (contentBox.trimmed) {
+      const trimmed = rawCroppedImage.crop({
+        x: contentBox.x,
+        y: contentBox.y,
+        width: contentBox.width,
+        height: contentBox.height,
+      });
+      if (!trimmed.isEmpty()) {
+        workingImage = trimmed;
+        workingSize = trimmed.getSize();
+      }
+    }
+  } catch {
+    // Safe-default: never block capture if blank detection or auto-trim fails unexpectedly.
+  }
+
+  const desktopSettings = loadSettings();
+  const useWindowsCandidate =
+    process.platform === "win32" && desktopSettings.ocrEngine !== "gemini";
+
+  // Prepare lossless (2x-upscaled for small text) PNG specifically for local Windows WinRT OCR
+  // so JPEG ringing never degrades small Japanese punctuation (、, 。, ゛, ゜, ー).
+  let localPngBuffer: Buffer | undefined;
+  let winDims: ReturnType<typeof computeWindowsOcrDimensions> | null = null;
+  if (useWindowsCandidate) {
+    winDims = computeWindowsOcrDimensions(workingSize.width, workingSize.height);
+    const winImage = winDims.resized
+      ? workingImage.resize({
+          width: winDims.width,
+          height: winDims.height,
+          quality: "best",
+        })
+      : workingImage;
+    localPngBuffer = winImage.toPNG();
+  }
+
+  // Prepare compact Gemini-ready crop (clamped <= CROP_MAX_LONGEST_EDGE_PX, smart PNG vs JPEG q=90).
+  const clamped = computeClampedDimensions(
+    workingSize.width,
+    workingSize.height,
+    CROP_MAX_LONGEST_EDGE_PX
+  );
+  const geminiImage = clamped.resized
+    ? workingImage.resize({
+        width: clamped.width,
+        height: clamped.height,
+        quality: "best",
+      })
+    : workingImage;
+
+  const geminiPng =
+    !clamped.resized && winDims && !winDims.resized && localPngBuffer
+      ? localPngBuffer
+      : geminiImage.toPNG();
+  // Skip JPEG encoding completely when lossless PNG is already compact (<= 120 KB):
+  // faster capture and zero chroma blur on small Japanese kana (っ/つ, ょ/よ).
+  const geminiJpeg =
+    geminiPng.length > CROP_LOSSLESS_PNG_MAX_BYTES
+      ? geminiImage.toJPEG(CROP_JPEG_QUALITY)
+      : Buffer.alloc(0);
+  const encoded = chooseCropEncoding(geminiPng, geminiJpeg);
+  capturePerf.logMetric("encode", {
+    pngBytes: encoded.pngBytes,
+    jpegBytes: encoded.jpegBytes,
+    chosenBytes: encoded.chosenBytes,
+    mime: encoded.mimeType,
+    width: clamped.width,
+    height: clamped.height,
+    resized: clamped.resized,
+    ...(winDims && localPngBuffer
+      ? {
+          winOcrWidth: winDims.width,
+          winOcrHeight: winDims.height,
+          winOcrUpscaled: winDims.upscaled,
+          winOcrPngBytes: localPngBuffer.length,
+        }
+      : {}),
+  });
+
+  const cropSha256 = crypto.createHash("sha256").update(encoded.buffer).digest("hex");
+  return {
+    ok: true,
+    crop: {
+      buffer: encoded.buffer,
+      mimeType: encoded.mimeType,
+      filename: encoded.filename,
+      width: clamped.width,
+      height: clamped.height,
+      capturedAt: Date.now(),
+      sha256: cropSha256,
+    },
+    initialEngine: useWindowsCandidate ? "windows" : "gemini",
+    localPngBuffer,
+  };
+}
+
 interface RawOverlayRegionPayload {
   token?: unknown;
   x?: unknown;
@@ -1142,113 +1492,26 @@ async function handleRegionSelected(payload: RawOverlayRegionPayload): Promise<v
     );
 
     const rawCroppedImage = source.thumbnail.crop(cropRect);
-    const croppedSize = rawCroppedImage.getSize();
-
-    // Original-pixel blank/flat/gradient/border-only guard (BGRA from Electron NativeImage.toBitmap()).
-    try {
-      const rawBitmap = rawCroppedImage.toBitmap();
-      const blankMetrics = detectBlankFromPixels(
-        rawBitmap,
-        "bgra",
-        croppedSize.width,
-        croppedSize.height
-      );
-      if (blankMetrics.isLikelyBlank) {
-        captureInProgress = false;
-        hiddenForCapture = false;
-        restoreAfterCapture();
-        perfFlush("blank_crop_skipped");
-        notifyCaptureError(
-          "พื้นที่ที่เลือกไม่มีข้อความ (ภาพพื้นหลังเรียบ) กรุณาลากเลือกบริเวณที่มีตัวหนังสือ"
-        );
-        return;
-      }
-    } catch {
-      // Safe-default: never block capture if blank detection fails unexpectedly.
+    const prepared = prepareNativeImageForOcr(rawCroppedImage);
+    if (!prepared.ok) {
+      captureInProgress = false;
+      hiddenForCapture = false;
+      restoreAfterCapture();
+      perfFlush(prepared.blank ? "blank_crop_skipped" : "invalid_crop");
+      notifyCaptureError(prepared.message);
+      return;
     }
 
-    const desktopSettings = loadSettings();
-    const useWindowsCandidate =
-      process.platform === "win32" && desktopSettings.ocrEngine !== "gemini";
-
-    // Prepare lossless (2x-upscaled for small text) PNG specifically for local Windows WinRT OCR
-    // so JPEG ringing never degrades small Japanese punctuation (、, 。, ゛, ゜, ー).
-    let localPngBuffer: Buffer | undefined;
-    let winDims: ReturnType<typeof computeWindowsOcrDimensions> | null = null;
-    if (useWindowsCandidate) {
-      winDims = computeWindowsOcrDimensions(croppedSize.width, croppedSize.height);
-      const winImage = winDims.resized
-        ? rawCroppedImage.resize({
-            width: winDims.width,
-            height: winDims.height,
-            quality: "best",
-          })
-        : rawCroppedImage;
-      localPngBuffer = winImage.toPNG();
-    }
-
-    // Prepare compact Gemini-ready crop (clamped <= 1600 px, smart PNG vs JPEG q=90).
-    const clamped = computeClampedDimensions(
-      croppedSize.width,
-      croppedSize.height,
-      CROP_MAX_LONGEST_EDGE_PX
-    );
-    const geminiImage = clamped.resized
-      ? rawCroppedImage.resize({
-          width: clamped.width,
-          height: clamped.height,
-          quality: "best",
-        })
-      : rawCroppedImage;
-
-    const geminiPng =
-      !clamped.resized && winDims && !winDims.resized && localPngBuffer
-        ? localPngBuffer
-        : geminiImage.toPNG();
-    // Skip JPEG encoding completely when lossless PNG is already compact (<= 120 KB):
-    // faster capture and zero chroma blur on small Japanese kana (っ/つ, ょ/よ).
-    const geminiJpeg =
-      geminiPng.length > CROP_LOSSLESS_PNG_MAX_BYTES
-        ? geminiImage.toJPEG(CROP_JPEG_QUALITY)
-        : Buffer.alloc(0);
-    const encoded = chooseCropEncoding(geminiPng, geminiJpeg);
-    capturePerf.logMetric("encode", {
-      pngBytes: encoded.pngBytes,
-      jpegBytes: encoded.jpegBytes,
-      chosenBytes: encoded.chosenBytes,
-      mime: encoded.mimeType,
-      width: clamped.width,
-      height: clamped.height,
-      resized: clamped.resized,
-      ...(winDims && localPngBuffer
-        ? {
-            winOcrWidth: winDims.width,
-            winOcrHeight: winDims.height,
-            winOcrUpscaled: winDims.upscaled,
-            winOcrPngBytes: localPngBuffer.length,
-          }
-        : {}),
-    });
     perfMark("crop_done");
 
     captureInProgress = false;
     hiddenForCapture = false;
 
     // Start OCR immediately in parallel with focusing mainWindow + navigating to /ocr.
-    const cropSha256 = crypto.createHash("sha256").update(encoded.buffer).digest("hex");
-    const initialEngine = useWindowsCandidate ? "windows" : "gemini";
     ocrJobManager.startJob(
-      {
-        buffer: encoded.buffer,
-        mimeType: encoded.mimeType,
-        filename: encoded.filename,
-        width: clamped.width,
-        height: clamped.height,
-        capturedAt: Date.now(),
-        sha256: cropSha256,
-      },
-      initialEngine,
-      localPngBuffer ? { localPngBuffer } : undefined
+      prepared.crop,
+      prepared.initialEngine,
+      prepared.localPngBuffer ? { localPngBuffer: prepared.localPngBuffer } : undefined
     );
     deliverOcrRoute();
   } catch (err) {
@@ -1271,6 +1534,7 @@ function fromOverlay(event: Electron.IpcMainEvent): boolean {
 
 function getDesktopStatus() {
   const { source } = resolveApiKey();
+  const { statuses: cloudKeyStatuses } = resolveAllCloudApiKeys();
   return {
     version: app.getVersion(),
     mode: APP_MODE,
@@ -1285,6 +1549,7 @@ function getDesktopStatus() {
     apiKeyConfigured: source !== "none",
     apiKeySource: source,
     apiKeyEncrypted: source === "saved" ? safeStorage.isEncryptionAvailable() : null,
+    cloudKeyStatuses,
   };
 }
 
@@ -1338,6 +1603,56 @@ function setupIPC(): void {
   ipcMain.handle("reread-ocr-job", (event) => {
     if (!fromApp(event)) return null;
     return ocrJobManager.rereadWithGemini();
+  });
+
+  // Renderer → Main: route uploaded image files through Desktop ocrEngine (Windows OCR / Auto / Gemini) + ocrDiskCache
+  ipcMain.handle("run-ocr-on-image-buffer", (event, rawBytes: unknown, mimeType: unknown) => {
+    if (!fromApp(event)) {
+      return { ok: false, error: "forbidden" };
+    }
+    if (typeof mimeType === "string" && mimeType.trim() && !ALLOWED_UPLOAD_OCR_MIMES.has(mimeType.trim().toLowerCase())) {
+      return { ok: false, error: "รองรับเฉพาะไฟล์รูปภาพ JPG, JPEG, PNG และ WEBP เท่านั้น" };
+    }
+
+    let buffer: Buffer;
+    if (Buffer.isBuffer(rawBytes)) {
+      buffer = rawBytes;
+    } else if (rawBytes instanceof Uint8Array) {
+      buffer = Buffer.from(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength);
+    } else if (rawBytes instanceof ArrayBuffer) {
+      buffer = Buffer.from(rawBytes);
+    } else {
+      return { ok: false, error: "ข้อมูลรูปภาพไม่ถูกต้อง" };
+    }
+
+    if (buffer.byteLength === 0) {
+      return { ok: false, error: "ไฟล์รูปภาพว่างเปล่า" };
+    }
+    if (buffer.byteLength > MAX_UPLOAD_OCR_BUFFER_BYTES) {
+      return { ok: false, error: "ไฟล์รูปภาพมีขนาดใหญ่เกินไป (สูงสุด 8MB)" };
+    }
+
+    const decoded = nativeImage.createFromBuffer(buffer);
+    if (decoded.isEmpty()) {
+      return { ok: false, fallbackToHttp: true, error: "ไม่สามารถถอดรหัสรูปภาพด้วย NativeImage ได้" };
+    }
+
+    const prepared = prepareNativeImageForOcr(decoded);
+    if (!prepared.ok) {
+      return {
+        ok: false,
+        error: prepared.blank
+          ? "รูปภาพที่เลือกไม่มีข้อความ (ภาพพื้นหลังเรียบ) กรุณาเลือกรูปที่มีตัวหนังสือ"
+          : prepared.message,
+      };
+    }
+
+    const job = ocrJobManager.startJob(
+      prepared.crop,
+      prepared.initialEngine,
+      prepared.localPngBuffer ? { localPngBuffer: prepared.localPngBuffer } : undefined
+    );
+    return { ok: true, job };
   });
 
   // Renderer → Main: clear only this app's own persistent OCR cache file (no paths/args accepted)
@@ -1444,8 +1759,11 @@ function setupIPC(): void {
 
   ipcMain.handle("set-gemini-api-key", async (event, key: string) => {
     if (!fromApp(event)) return { ok: false, error: "forbidden" };
-    const trimmed = typeof key === "string" ? key.trim() : "";
-    if (!trimmed || trimmed.length > 256 || /\s/.test(trimmed)) {
+    const trimmed =
+      typeof key === "string"
+        ? key.replace(/[\u200B-\u200D\uFEFF]/g, "").trim()
+        : "";
+    if (!trimmed || trimmed.length > 256 || /[\s\u0000-\u001F\u007F]/.test(trimmed)) {
       return { ok: false, error: "API key ไม่ถูกต้อง" };
     }
     try {
@@ -1461,6 +1779,45 @@ function setupIPC(): void {
     if (!fromApp(event)) return { ok: false, error: "forbidden" };
     try {
       fs.rmSync(API_KEY_FILE, { force: true });
+      await restartNextServer();
+      return { ok: true, status: getDesktopStatus() };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle("set-cloud-api-key", async (event, provider: unknown, key: unknown) => {
+    if (!fromApp(event)) return { ok: false, error: "forbidden" };
+    if (!isCloudKeyProviderId(provider)) {
+      return { ok: false, error: "ผู้ให้บริการ AI ไม่ถูกต้อง" };
+    }
+    const trimmed =
+      typeof key === "string"
+        ? key.replace(/[\u200B-\u200D\uFEFF]/g, "").trim()
+        : "";
+    if (!trimmed || trimmed.length > 512 || /[\s\u0000-\u001F\u007F]/.test(trimmed)) {
+      return { ok: false, error: "API Key ไม่ถูกต้อง" };
+    }
+    try {
+      const current = readSavedCloudApiKeys();
+      current[provider] = trimmed;
+      writeSavedCloudApiKeys(current);
+      await restartNextServer();
+      return { ok: true, status: getDesktopStatus() };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle("clear-cloud-api-key", async (event, provider: unknown) => {
+    if (!fromApp(event)) return { ok: false, error: "forbidden" };
+    if (!isCloudKeyProviderId(provider)) {
+      return { ok: false, error: "ผู้ให้บริการ AI ไม่ถูกต้อง" };
+    }
+    try {
+      const current = readSavedCloudApiKeys();
+      delete current[provider];
+      writeSavedCloudApiKeys(current);
       await restartNextServer();
       return { ok: true, status: getDesktopStatus() };
     } catch (err) {

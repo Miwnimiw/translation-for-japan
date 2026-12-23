@@ -8,6 +8,7 @@ const {
   computeCropRect,
   selectDisplaySource,
   computeClampedDimensions,
+  computeContentBoundingBox,
   computeWindowsOcrDimensions,
   chooseCropEncoding,
   CROP_MAX_LONGEST_EDGE_PX,
@@ -107,19 +108,94 @@ test("selectDisplaySource: exact match, single-source, all-empty fallback, and s
   assert.equal(selectDisplaySource(mixedIds, 202, [101, 202]), null);
 });
 
-test("computeClampedDimensions: never upscales and proportionally clamps only when longest edge > 1600", () => {
+test("computeClampedDimensions: never upscales and proportionally clamps only when longest edge > 1280", () => {
+  assert.equal(CROP_MAX_LONGEST_EDGE_PX, 1280);
   assert.deepEqual(computeClampedDimensions(400, 120), { width: 400, height: 120, resized: false });
-  assert.deepEqual(computeClampedDimensions(1600, 900), { width: 1600, height: 900, resized: false });
-  assert.deepEqual(computeClampedDimensions(2400, 1200, CROP_MAX_LONGEST_EDGE_PX), {
-    width: 1600,
-    height: 800,
+  assert.deepEqual(computeClampedDimensions(1280, 720), { width: 1280, height: 720, resized: false });
+  assert.deepEqual(computeClampedDimensions(2560, 1280, CROP_MAX_LONGEST_EDGE_PX), {
+    width: 1280,
+    height: 640,
     resized: true,
   });
-  assert.deepEqual(computeClampedDimensions(900, 2400, CROP_MAX_LONGEST_EDGE_PX), {
-    width: 600,
-    height: 1600,
+  assert.deepEqual(computeClampedDimensions(960, 2560, CROP_MAX_LONGEST_EDGE_PX), {
+    width: 480,
+    height: 1280,
     resized: true,
   });
+});
+
+test("computeContentBoundingBox: conservatively trims uniform margins with padding and skips busy/small savings", () => {
+  // 400x200 white canvas with a 120x40 dark text block centered at (140..260, 80..120)
+  const w = 400;
+  const h = 200;
+  const bgra = Buffer.alloc(w * h * 4, 255);
+  for (let y = 80; y < 120; y++) {
+    for (let x = 140; x < 260; x++) {
+      const idx = (y * w + x) * 4;
+      bgra[idx] = 20;
+      bgra[idx + 1] = 20;
+      bgra[idx + 2] = 20;
+      bgra[idx + 3] = 255;
+    }
+  }
+  const box = computeContentBoundingBox(bgra, "bgra", w, h);
+  assert.equal(box.trimmed, true);
+  assert.equal(box.x, 130); // 140 - 10px padding
+  assert.equal(box.y, 70);  // 80 - 10px padding
+  assert.equal(box.width, 140); // 120 + 20px padding
+  assert.equal(box.height, 60); // 40 + 20px padding
+  assert.ok(box.savedAreaRatio > 0.8);
+
+  // RGBA parity check on dark background with bright red text (asymmetric R vs B)
+  const rgba = Buffer.alloc(w * h * 4);
+  for (let i = 0; i < w * h; i++) {
+    rgba[i * 4] = 18;
+    rgba[i * 4 + 1] = 18;
+    rgba[i * 4 + 2] = 24;
+    rgba[i * 4 + 3] = 255;
+  }
+  for (let y = 90; y < 110; y++) {
+    for (let x = 160; x < 240; x++) {
+      const idx = (y * w + x) * 4;
+      rgba[idx] = 240; // R
+      rgba[idx + 1] = 30;
+      rgba[idx + 2] = 30;
+      rgba[idx + 3] = 255;
+    }
+  }
+  const darkBox = computeContentBoundingBox(rgba, "rgba", w, h);
+  assert.equal(darkBox.trimmed, true);
+  assert.equal(darkBox.x, 150);
+  assert.equal(darkBox.y, 80);
+  assert.equal(darkBox.width, 100);
+  assert.equal(darkBox.height, 40);
+
+  // Busy multi-color border (photo/artwork) must NEVER trim
+  const busy = Buffer.alloc(200 * 100 * 4);
+  for (let y = 0; y < 100; y++) {
+    for (let x = 0; x < 200; x++) {
+      const idx = (y * 200 + x) * 4;
+      busy[idx] = (x * 7) % 256;
+      busy[idx + 1] = (y * 11) % 256;
+      busy[idx + 2] = ((x + y) * 5) % 256;
+      busy[idx + 3] = 255;
+    }
+  }
+  const busyBox = computeContentBoundingBox(busy, "bgra", 200, 100);
+  assert.equal(busyBox.trimmed, false);
+
+  // Tiny area saving (< 15%) skips unnecessary crop
+  const tight = Buffer.alloc(200 * 100 * 4, 255);
+  for (let y = 4; y < 96; y++) {
+    for (let x = 4; x < 196; x++) {
+      const idx = (y * 200 + x) * 4;
+      tight[idx] = 0;
+      tight[idx + 1] = 0;
+      tight[idx + 2] = 0;
+    }
+  }
+  const tightBox = computeContentBoundingBox(tight, "bgra", 200, 100);
+  assert.equal(tightBox.trimmed, false);
 });
 
 test("chooseCropEncoding: keeps lossless PNG for compact text crops (<= 120 KB) and uses JPEG only on larger crops when smaller", () => {

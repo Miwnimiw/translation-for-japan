@@ -1,14 +1,19 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.WIN_OCR_MAX_DIMENSION_PX = exports.WIN_OCR_THIN_STRIP_HEIGHT_PX = exports.WIN_OCR_UPSCALE_THRESHOLD_PX = exports.CROP_LOSSLESS_PNG_MAX_BYTES = exports.CROP_JPEG_QUALITY = exports.CROP_MAX_LONGEST_EDGE_PX = void 0;
+exports.WIN_OCR_MAX_DIMENSION_PX = exports.WIN_OCR_THIN_STRIP_HEIGHT_PX = exports.WIN_OCR_UPSCALE_THRESHOLD_PX = exports.CROP_AUTO_TRIM_MIN_EDGE_PX = exports.CROP_AUTO_TRIM_MIN_AREA_SAVED = exports.CROP_AUTO_TRIM_TOLERANCE = exports.CROP_AUTO_TRIM_PADDING_PX = exports.CROP_LOSSLESS_PNG_MAX_BYTES = exports.CROP_JPEG_QUALITY = exports.CROP_MAX_LONGEST_EDGE_PX = void 0;
 exports.computeCropRect = computeCropRect;
 exports.selectDisplaySource = selectDisplaySource;
+exports.computeContentBoundingBox = computeContentBoundingBox;
 exports.computeClampedDimensions = computeClampedDimensions;
 exports.chooseCropEncoding = chooseCropEncoding;
 exports.computeWindowsOcrDimensions = computeWindowsOcrDimensions;
-exports.CROP_MAX_LONGEST_EDGE_PX = 1600;
+exports.CROP_MAX_LONGEST_EDGE_PX = 1280;
 exports.CROP_JPEG_QUALITY = 90;
 exports.CROP_LOSSLESS_PNG_MAX_BYTES = 120 * 1024; // Keep lossless PNG <= 120 KB for razor-sharp small kana (っ/つ, ょ/よ)
+exports.CROP_AUTO_TRIM_PADDING_PX = 10;
+exports.CROP_AUTO_TRIM_TOLERANCE = 16;
+exports.CROP_AUTO_TRIM_MIN_AREA_SAVED = 0.15;
+exports.CROP_AUTO_TRIM_MIN_EDGE_PX = 24;
 exports.WIN_OCR_UPSCALE_THRESHOLD_PX = 1200;
 exports.WIN_OCR_THIN_STRIP_HEIGHT_PX = 350;
 exports.WIN_OCR_MAX_DIMENSION_PX = 2400;
@@ -73,6 +78,160 @@ function selectDisplaySource(sources, targetDisplayId, allDisplayIds = []) {
         }
     }
     return null;
+}
+/**
+ * Conservatively detects uniform solid-color border padding around captured text
+ * and returns a tighter bounding box with safe padding (`paddingPx`, default 10 px).
+ *
+ * Safety invariants:
+ * - Only trims when the outer perimeter itself is uniform (within `tolerance`),
+ *   so busy manga/game artwork is never cropped blindly.
+ * - Preserves `paddingPx` around all 4 sides so edge strokes/punctuation stay intact.
+ * - Skips trimming if area saved is below `minAreaReductionRatio` (default 15%) or
+ *   if the trimmed box would be smaller than `minEdgePx`.
+ */
+function computeContentBoundingBox(pixels, format, width, height, options) {
+    const safeW = Math.floor(width);
+    const safeH = Math.floor(height);
+    const fullBox = {
+        x: 0,
+        y: 0,
+        width: Math.max(1, safeW),
+        height: Math.max(1, safeH),
+        trimmed: false,
+        savedAreaRatio: 0,
+    };
+    if (!pixels ||
+        !Number.isFinite(safeW) ||
+        !Number.isFinite(safeH) ||
+        safeW < 4 ||
+        safeH < 4 ||
+        pixels.length < safeW * safeH * 4) {
+        return fullBox;
+    }
+    const paddingPx = Math.max(0, Math.round(options?.paddingPx ?? exports.CROP_AUTO_TRIM_PADDING_PX));
+    const tolerance = Math.max(1, Math.round(options?.tolerance ?? exports.CROP_AUTO_TRIM_TOLERANCE));
+    const minAreaReduction = options?.minAreaReductionRatio ?? exports.CROP_AUTO_TRIM_MIN_AREA_SAVED;
+    const minEdgePx = Math.max(4, Math.round(options?.minEdgePx ?? exports.CROP_AUTO_TRIM_MIN_EDGE_PX));
+    const rOff = format === "bgra" ? 2 : 0;
+    const gOff = 1;
+    const bOff = format === "bgra" ? 0 : 2;
+    const readRgb = (px, py) => {
+        const idx = (py * safeW + px) * 4;
+        return [pixels[idx + rOff], pixels[idx + gOff], pixels[idx + bOff]];
+    };
+    // Sample 8 perimeter points (4 corners + 4 edge midpoints) to verify uniform border color
+    const midX = Math.floor(safeW / 2);
+    const midY = Math.floor(safeH / 2);
+    const perimeterSamples = [
+        readRgb(0, 0),
+        readRgb(safeW - 1, 0),
+        readRgb(0, safeH - 1),
+        readRgb(safeW - 1, safeH - 1),
+        readRgb(midX, 0),
+        readRgb(midX, safeH - 1),
+        readRgb(0, midY),
+        readRgb(safeW - 1, midY),
+    ];
+    const medianOf = (arr) => {
+        const sorted = [...arr].sort((a, b) => a - b);
+        return sorted[Math.floor(sorted.length / 2)];
+    };
+    const bgR = medianOf(perimeterSamples.map((s) => s[0]));
+    const bgG = medianOf(perimeterSamples.map((s) => s[1]));
+    const bgB = medianOf(perimeterSamples.map((s) => s[2]));
+    // Require at least 6 of 8 perimeter samples to match the estimated background color
+    let matchingPerimeter = 0;
+    for (const [r, g, b] of perimeterSamples) {
+        if (Math.abs(r - bgR) <= tolerance &&
+            Math.abs(g - bgG) <= tolerance &&
+            Math.abs(b - bgB) <= tolerance) {
+            matchingPerimeter += 1;
+        }
+    }
+    if (matchingPerimeter < 6) {
+        return fullBox;
+    }
+    const isForeground = (px, py) => {
+        const idx = (py * safeW + px) * 4;
+        return (Math.abs(pixels[idx + rOff] - bgR) > tolerance ||
+            Math.abs(pixels[idx + gOff] - bgG) > tolerance ||
+            Math.abs(pixels[idx + bOff] - bgB) > tolerance);
+    };
+    let top = -1;
+    for (let y = 0; y < safeH && top === -1; y++) {
+        for (let x = 0; x < safeW; x++) {
+            if (isForeground(x, y)) {
+                top = y;
+                break;
+            }
+        }
+    }
+    if (top === -1) {
+        return fullBox;
+    }
+    let bottom = top;
+    for (let y = safeH - 1; y >= top; y--) {
+        let found = false;
+        for (let x = 0; x < safeW; x++) {
+            if (isForeground(x, y)) {
+                bottom = y;
+                found = true;
+                break;
+            }
+        }
+        if (found)
+            break;
+    }
+    let left = safeW - 1;
+    for (let x = 0; x < safeW; x++) {
+        let found = false;
+        for (let y = top; y <= bottom; y++) {
+            if (isForeground(x, y)) {
+                left = x;
+                found = true;
+                break;
+            }
+        }
+        if (found)
+            break;
+    }
+    let right = left;
+    for (let x = safeW - 1; x >= left; x--) {
+        let found = false;
+        for (let y = top; y <= bottom; y++) {
+            if (isForeground(x, y)) {
+                right = x;
+                found = true;
+                break;
+            }
+        }
+        if (found)
+            break;
+    }
+    const paddedLeft = Math.max(0, left - paddingPx);
+    const paddedTop = Math.max(0, top - paddingPx);
+    const paddedRight = Math.min(safeW, right + 1 + paddingPx);
+    const paddedBottom = Math.min(safeH, bottom + 1 + paddingPx);
+    const trimW = paddedRight - paddedLeft;
+    const trimH = paddedBottom - paddedTop;
+    if (trimW < minEdgePx || trimH < minEdgePx) {
+        return fullBox;
+    }
+    const originalArea = safeW * safeH;
+    const trimmedArea = trimW * trimH;
+    const savedAreaRatio = originalArea > 0 ? 1 - trimmedArea / originalArea : 0;
+    if (savedAreaRatio < minAreaReduction) {
+        return fullBox;
+    }
+    return {
+        x: paddedLeft,
+        y: paddedTop,
+        width: trimW,
+        height: trimH,
+        trimmed: true,
+        savedAreaRatio,
+    };
 }
 /**
  * Computes proportionally clamped dimensions when the longest edge exceeds `maxEdge`.

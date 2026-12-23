@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
-import { UsageMetadata } from "@google/generative-ai";
+import type { GenerateContentResponseUsageMetadata } from "@google/genai";
+
+type UsageMetadata = GenerateContentResponseUsageMetadata;
 
 // Server-only. Never import this file from a "use client" component.
 
@@ -15,6 +17,7 @@ export const DEFAULT_MAX_RETRIES = 2;
 export const MAX_ALLOWED_RETRIES = 5;
 export const GEMINI_IMAGE_TILE_TOKENS = 258;
 export const GEMINI_SMALL_IMAGE_MAX_EDGE_PX = 384;
+export const GEMINI_IMAGE_TILE_EDGE_PX = 768;
 export const MAX_IMAGE_DIMENSION_PX = 65536;
 export const MAX_SUPPORTED_DATE_MS = 8_640_000_000_000_000;
 // Conservative documented fallback (~6 tiles, e.g. 960x540 screenshot) when image dimensions are unavailable.
@@ -857,9 +860,9 @@ function isValidImageDimensionEdge(value: unknown): value is number {
 }
 
 /**
- * Estimates Gemini multimodal image input tokens using the documented tiling rule:
- * - width <= 384 && height <= 384 => 258 tokens
- * - larger images => crop_unit = floor(min(w, h) / 1.5), tiles = ceil(w/crop_unit) * ceil(h/crop_unit), 258 tokens/tile
+ * Estimates Gemini multimodal image input tokens using Gemini's 768x768 tiling rule:
+ * - width <= 384 && height <= 384 => 258 tokens (single small tile)
+ * - larger images => tiles = ceil(w / 768) * ceil(h / 768), 258 tokens/tile
  */
 export function estimateImageInputTokensFromDimensions(dimensions: ImageDimensions): {
   tokens: number;
@@ -879,9 +882,8 @@ export function estimateImageInputTokensFromDimensions(dimensions: ImageDimensio
   if (width <= GEMINI_SMALL_IMAGE_MAX_EDGE_PX && height <= GEMINI_SMALL_IMAGE_MAX_EDGE_PX) {
     return { tokens: GEMINI_IMAGE_TILE_TOKENS, method: "dimensions_small" };
   }
-  const cropUnit = Math.max(1, Math.floor(Math.min(width, height) / 1.5));
-  const tilesX = Math.max(1, Math.ceil(width / cropUnit));
-  const tilesY = Math.max(1, Math.ceil(height / cropUnit));
+  const tilesX = Math.max(1, Math.ceil(width / GEMINI_IMAGE_TILE_EDGE_PX));
+  const tilesY = Math.max(1, Math.ceil(height / GEMINI_IMAGE_TILE_EDGE_PX));
   const tiles = Math.min(64, tilesX * tilesY);
   return { tokens: tiles * GEMINI_IMAGE_TILE_TOKENS, method: "dimensions_tiled" };
 }

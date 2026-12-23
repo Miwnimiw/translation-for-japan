@@ -36,6 +36,7 @@ import {
   importTranslationCacheJsonAsync,
   saveTranslationCacheConfigAsync,
 } from "@/lib/translation-cache-db";
+import { clearWebOcrCacheAsync } from "@/lib/ocr-cache-db";
 import {
   ensureStarterSeeded,
   getDictionaryEnabled,
@@ -68,12 +69,14 @@ import {
   type SystemHardwareInfo,
 } from "@/lib/local-ai-ui";
 import {
+  GUIDE_ICON_URL,
   SETTINGS_CATEGORY_GROUPS,
   SETTINGS_CATEGORY_MAP,
   type SettingsCategoryId,
 } from "@/lib/settings-categories";
 import PersonalizationPanel from "./settings/PersonalizationPanel";
 import MotionSettings from "./settings/MotionSettings";
+import CloudAiProviderSettings from "./settings/CloudAiProviderSettings";
 import TranslationCacheModal from "./TranslationCacheModal";
 import DictionaryManagerModal from "./DictionaryManagerModal";
 import LocalAiHardwareModal from "./LocalAiHardwareModal";
@@ -114,6 +117,7 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
   const [activeCategory, setActiveCategory] = useState<"guide" | SettingsCategoryId | null>(null);
   const [defaultLanguage, setDefaultLanguage] = useState<SourceLanguage>("Japanese");
   const [apiStatus, setApiStatus] = useState<ApiStatus>("checking");
+  const [apiStatusMessage, setApiStatusMessage] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [cleared, setCleared] = useState(false);
   const [confirmClearCache, setConfirmClearCache] = useState(false);
@@ -163,9 +167,10 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
   const [keyInput, setKeyInput] = useState("");
   const [keyBusy, setKeyBusy] = useState(false);
   const [keyMessage, setKeyMessage] = useState<{ ok: boolean; text: string } | null>(null);
-  const [ocrEngine, setOcrEngine] = useState<DesktopOcrEngine>("gemini");
+  const [ocrEngine, setOcrEngine] = useState<DesktopOcrEngine>("auto");
   const [winOcrStatus, setWinOcrStatus] = useState<DesktopWindowsOcrStatus | null>(null);
 
+  const panelTopRef = useRef<HTMLDivElement | null>(null);
   const statusAbortRef = useRef<AbortController | null>(null);
   const clearedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cacheClearedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -210,20 +215,28 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
     }, 4000);
   }, []);
 
-  const checkStatus = useCallback(async () => {
+  const checkStatus = useCallback(async (force = false) => {
     statusAbortRef.current?.abort();
     const controller = new AbortController();
     statusAbortRef.current = controller;
 
     setApiStatus("checking");
+    setApiStatusMessage(null);
     try {
-      const res = await fetch("/api/status", { signal: controller.signal });
+      const url = force ? "/api/status?force=1" : "/api/status";
+      const res = await fetch(url, { signal: controller.signal });
       const data = await res.json();
       if (!isMountedRef.current || controller.signal.aborted) return;
       setApiStatus(data.connected ? "connected" : "disconnected");
+      setApiStatusMessage(
+        !data.connected && typeof data.message === "string" && data.message.trim()
+          ? data.message.trim()
+          : null
+      );
     } catch {
       if (!isMountedRef.current || controller.signal.aborted) return;
       setApiStatus("disconnected");
+      setApiStatusMessage(null);
     } finally {
       if (statusAbortRef.current === controller) {
         statusAbortRef.current = null;
@@ -234,7 +247,11 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
   useEffect(() => {
     isMountedRef.current = true;
     setDefaultLanguage(getSettings().defaultLanguage);
-    setCanClearOcrCache(typeof window !== "undefined" && typeof window.electronAPI?.clearOcrCache === "function");
+    setCanClearOcrCache(
+      typeof window !== "undefined" &&
+        (typeof window.electronAPI?.clearOcrCache === "function" ||
+          typeof window.indexedDB !== "undefined")
+    );
     const enabledInitial = getDictionaryEnabled();
     setDictEnabled(enabledInitial);
     setDictInfoDismissed(getDictionaryInfoDismissed());
@@ -296,19 +313,29 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
   }, [checkStatus, refreshCacheStats, refreshDictStats]);
 
   async function saveApiKey() {
-    if (!window.electronAPI || !keyInput.trim()) return;
+    const cleaned = keyInput.replace(/[\u200B-\u200D\uFEFF]/g, "").trim();
+    if (!window.electronAPI || !cleaned) return;
     setKeyBusy(true);
     setKeyMessage(null);
-    const res = await window.electronAPI.setGeminiApiKey(keyInput.trim());
-    if (!isMountedRef.current) return;
-    setKeyBusy(false);
-    if (res.ok) {
-      setKeyInput("");
-      if (res.status) setDesktop(res.status);
-      setKeyMessage({ ok: true, text: "บันทึก API Key แล้ว" });
-      checkStatus();
-    } else {
-      setKeyMessage({ ok: false, text: res.error || "บันทึกไม่สำเร็จ" });
+    try {
+      const res = await window.electronAPI.setGeminiApiKey(cleaned);
+      if (!isMountedRef.current) return;
+      if (res.ok) {
+        setKeyInput("");
+        if (res.status) setDesktop(res.status);
+        setKeyMessage({ ok: true, text: "บันทึก API Key แล้ว" });
+        void checkStatus(true);
+      } else {
+        setKeyMessage({ ok: false, text: res.error || "บันทึกไม่สำเร็จ" });
+      }
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      setKeyMessage({
+        ok: false,
+        text: err instanceof Error ? err.message : "บันทึก API Key ไม่สำเร็จ",
+      });
+    } finally {
+      if (isMountedRef.current) setKeyBusy(false);
     }
   }
 
@@ -316,16 +343,25 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
     if (!window.electronAPI) return;
     setKeyBusy(true);
     setKeyMessage(null);
-    const res = await window.electronAPI.clearGeminiApiKey();
-    if (!isMountedRef.current) return;
-    setKeyBusy(false);
-    if (res.status) setDesktop(res.status);
-    setKeyMessage(
-      res.ok
-        ? { ok: true, text: "ลบ API Key ที่บันทึกไว้แล้ว" }
-        : { ok: false, text: res.error || "ลบไม่สำเร็จ" }
-    );
-    checkStatus();
+    try {
+      const res = await window.electronAPI.clearGeminiApiKey();
+      if (!isMountedRef.current) return;
+      if (res.status) setDesktop(res.status);
+      setKeyMessage(
+        res.ok
+          ? { ok: true, text: "ลบ API Key ที่บันทึกไว้แล้ว" }
+          : { ok: false, text: res.error || "ลบไม่สำเร็จ" }
+      );
+      void checkStatus(true);
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      setKeyMessage({
+        ok: false,
+        text: err instanceof Error ? err.message : "ลบ API Key ไม่สำเร็จ",
+      });
+    } finally {
+      if (isMountedRef.current) setKeyBusy(false);
+    }
   }
 
   function setLanguage(lang: SourceLanguage) {
@@ -348,6 +384,7 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
   function handleClearData() {
     clearAllData();
     void clearTranslationCacheAsync({ resetStats: true }).then(refreshCacheStats);
+    void clearWebOcrCacheAsync();
     setConfirmClear(false);
     setCleared(true);
     if (clearedTimerRef.current) clearTimeout(clearedTimerRef.current);
@@ -576,17 +613,25 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
   }
 
   async function handleClearOcrCache() {
-    if (!window.electronAPI?.clearOcrCache || clearingOcrCache) return;
+    if (clearingOcrCache) return;
     setClearingOcrCache(true);
     setOcrCacheMessage(null);
     try {
-      const res = await window.electronAPI.clearOcrCache();
+      const webCleared = await clearWebOcrCacheAsync();
+      let desktopOk = true;
+      let desktopErr: string | undefined;
+      if (window.electronAPI?.clearOcrCache) {
+        const res = await window.electronAPI.clearOcrCache();
+        desktopOk = Boolean(res?.ok);
+        desktopErr = res?.error;
+      }
       if (!isMountedRef.current) return;
       setConfirmClearOcrCache(false);
+      const ok = window.electronAPI?.clearOcrCache ? desktopOk : webCleared;
       setOcrCacheMessage(
-        res?.ok
+        ok
           ? { ok: true, text: "ล้างแคชภาพ OCR เรียบร้อยแล้ว" }
-          : { ok: false, text: res?.error || "ล้างแคชภาพ OCR ไม่สำเร็จ" }
+          : { ok: false, text: desktopErr || "ล้างแคชภาพ OCR ไม่สำเร็จ" }
       );
     } catch {
       if (!isMountedRef.current) return;
@@ -746,6 +791,28 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
       ? SETTINGS_CATEGORY_MAP[activeCategory]
       : null;
 
+  const scrollPanelToTop = useCallback(() => {
+    const anchor = panelTopRef.current;
+    if (anchor) {
+      let parent = anchor.parentElement;
+      while (parent && parent !== document.body && parent !== document.documentElement) {
+        const style = window.getComputedStyle(parent);
+        if (style.overflowY === "auto" || style.overflowY === "scroll") {
+          parent.scrollTop = 0;
+          return;
+        }
+        parent = parent.parentElement;
+      }
+    }
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "auto" });
+    }
+  }, []);
+
+  useEffect(() => {
+    scrollPanelToTop();
+  }, [activeCategory, scrollPanelToTop]);
+
   function renderCategoryRightMeta(categoryId: SettingsCategoryId) {
     if (categoryId === "language") {
       return (
@@ -798,6 +865,7 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
 
   return (
     <>
+      <div ref={panelTopRef} aria-hidden="true" />
       {mode === "page" && !activeCategory && (
         <header className="mb-6">
           <h1 className="font-display text-2xl text-ink dark:text-ink-dark">Settings</h1>
@@ -851,8 +919,12 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
               onClick={() => setActiveCategory("guide")}
               className="kotoba-btn focus-ring w-full flex items-center gap-3 px-3.5 py-3 text-left hover:bg-surface/80 dark:hover:bg-surface-dark/70 transition-colors"
             >
-              <span className="w-9 h-9 rounded-lg shrink-0 border border-ai-200 dark:border-ai-700/60 bg-ai-50/70 dark:bg-ai-700/20 text-ai-600 dark:text-ai-300 flex items-center justify-center">
-                <BookOpen size={18} />
+              <span className="w-9 h-9 rounded-lg overflow-hidden shrink-0 border border-line/70 dark:border-line-dark bg-surface dark:bg-surface-dark flex items-center justify-center">
+                <SettingsCategoryIcon
+                  src={GUIDE_ICON_URL}
+                  alt={USER_GUIDE_CONTENT.meta.title}
+                  animated={shouldAnimate}
+                />
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block text-sm font-medium text-ink dark:text-ink-dark truncate">
@@ -887,8 +959,13 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
             {USER_GUIDE_CONTENT.meta.backLabel}
           </button>
           <div className="flex items-center gap-2 min-w-0">
-            <span className="w-6 h-6 rounded-md shrink-0 border border-ai-200 dark:border-ai-700/60 bg-ai-50/70 dark:bg-ai-700/20 text-ai-600 dark:text-ai-300 flex items-center justify-center">
-              <BookOpen size={13} />
+            <span className="w-6 h-6 rounded-md overflow-hidden shrink-0 border border-line/70 dark:border-line-dark bg-surface dark:bg-surface-dark">
+              <SettingsCategoryIcon
+                src={GUIDE_ICON_URL}
+                alt=""
+                ariaHidden
+                animated={shouldAnimate}
+              />
             </span>
             <h2 className="text-sm font-semibold text-ink dark:text-ink-dark truncate">
               {USER_GUIDE_CONTENT.meta.title}
@@ -998,109 +1075,122 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
         </div>
       )}
 
-      {/* Category 3: Gemini API Configuration */}
+      {/* Category 3: Gemini & Cloud AI API Configuration */}
       {activeCategory === "gemini" && (
-      <section className={`kotoba-reveal ${sectionSpacing}`}>
+      <section className={`kotoba-reveal ${sectionSpacing} space-y-4`}>
         <h3 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50 mb-3">
-          Gemini API Configuration
+          AI API Configuration (Gemini &amp; Multi-Provider)
         </h3>
-        <div className="border border-line dark:border-line-dark rounded-lg p-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-sm min-w-0">
-              {apiStatus === "checking" && (
-                <>
-                  <Loader2 size={15} className="animate-spin shrink-0 text-ink-soft dark:text-ink-dark/50" />
-                  <span className="text-ink-soft dark:text-ink-dark/60">กำลังตรวจสอบการเชื่อมต่อ...</span>
-                </>
-              )}
-              {apiStatus === "connected" && (
-                <>
-                  <Wifi size={15} className="shrink-0 text-ai-600 dark:text-ai-300" />
-                  <span className="text-ink dark:text-ink-dark">เชื่อมต่อ Gemini API สำเร็จ</span>
-                </>
-              )}
-              {apiStatus === "disconnected" && (
-                <>
-                  <WifiOff size={15} className="shrink-0 text-vermilion" />
-                  <span className="text-vermilion">ไม่สามารถเชื่อมต่อ Gemini API ได้</span>
-                </>
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={checkStatus}
-              className="kotoba-btn focus-ring shrink-0 text-xs text-ai-700 dark:text-ai-200 border border-ai-300 dark:border-ai-500 rounded px-3 py-1.5 hover:bg-ai-50 dark:hover:bg-ai-700/20"
-            >
-              Recheck
-            </button>
-          </div>
-          <p className="text-xs text-ink-soft dark:text-ink-dark/40 mt-3">
-            {desktop ? (
-              <>
-                API Key: <code className="font-mono">••••••••••••</code> — แหล่งที่มา:{" "}
-                {KEY_SOURCE_LABEL[desktop.apiKeySource]}
-              </>
-            ) : (
-              <>
-                API Key: <code className="font-mono">GEMINI_API_KEY=••••••••••••</code> (ตั้งค่าใน{" "}
-                <code className="font-mono">.env.local</code> ฝั่งเซิร์ฟเวอร์เท่านั้น ไม่แสดงค่าจริงในหน้านี้)
-              </>
-            )}
-          </p>
-
-          {desktop && (
-            <div className="mt-4 pt-4 border-t border-line dark:border-line-dark">
-              <label className="flex items-center gap-1.5 text-xs font-medium text-ink dark:text-ink-dark mb-2">
-                <KeyRound size={13} /> ตั้งค่า Gemini API Key สำหรับโปรแกรมนี้
-              </label>
-              <div className="flex gap-2">
-                <input
-                  type="password"
-                  value={keyInput}
-                  onChange={(e) => setKeyInput(e.target.value)}
-                  placeholder={
-                    desktop.apiKeyConfigured
-                      ? "ใส่คีย์ใหม่เพื่อแทนที่คีย์เดิม"
-                      : "วาง API Key จาก Google AI Studio"
-                  }
-                  autoComplete="off"
-                  spellCheck={false}
-                  className="focus-ring flex-1 min-w-0 text-sm bg-transparent border border-line dark:border-line-dark rounded px-3 py-1.5 text-ink dark:text-ink-dark font-mono"
-                />
+        <CloudAiProviderSettings
+          desktop={desktop}
+          onDesktopStatusChange={(next) => setDesktop(next)}
+          ocrEngine={ocrEngine}
+          onSwitchToWindowsOcr={() => handleOcrEngineChange("windows")}
+          geminiConfigSlot={
+            <div className="border border-line dark:border-line-dark rounded-lg p-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm min-w-0">
+                  {apiStatus === "checking" && (
+                    <>
+                      <Loader2 size={15} className="animate-spin shrink-0 text-ink-soft dark:text-ink-dark/50" />
+                      <span className="text-ink-soft dark:text-ink-dark/60">กำลังตรวจสอบการเชื่อมต่อ...</span>
+                    </>
+                  )}
+                  {apiStatus === "connected" && (
+                    <>
+                      <Wifi size={15} className="shrink-0 text-ai-600 dark:text-ai-300" />
+                      <span className="text-ink dark:text-ink-dark">เชื่อมต่อ Gemini API สำเร็จ</span>
+                    </>
+                  )}
+                  {apiStatus === "disconnected" && (
+                    <>
+                      <WifiOff size={15} className="shrink-0 text-vermilion" />
+                      <span className="text-vermilion">ไม่สามารถเชื่อมต่อ Gemini API ได้</span>
+                    </>
+                  )}
+                </div>
                 <button
                   type="button"
-                  onClick={saveApiKey}
-                  disabled={keyBusy || !keyInput.trim()}
-                  className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium bg-ai-600 hover:bg-ai-700 text-white rounded px-3 py-1.5 disabled:opacity-50"
+                  onClick={() => void checkStatus(true)}
+                  className="kotoba-btn focus-ring shrink-0 text-xs text-ai-700 dark:text-ai-200 border border-ai-300 dark:border-ai-500 rounded px-3 py-1.5 hover:bg-ai-50 dark:hover:bg-ai-700/20"
                 >
-                  {keyBusy && <Loader2 size={13} className="animate-spin" />} Save
+                  Recheck
                 </button>
-                {desktop.apiKeySource === "saved" && (
-                  <button
-                    type="button"
-                    onClick={removeApiKey}
-                    disabled={keyBusy}
-                    className="kotoba-btn focus-ring text-xs text-vermilion border border-vermilion/40 rounded px-3 py-1.5 hover:bg-vermilion/10 disabled:opacity-50"
-                  >
-                    Remove
-                  </button>
-                )}
               </div>
-              {keyMessage && (
-                <p
-                  className={`text-xs mt-2 ${
-                    keyMessage.ok ? "text-ai-600 dark:text-ai-300" : "text-vermilion"
-                  }`}
-                >
-                  {keyMessage.text}
+              {apiStatus === "disconnected" && apiStatusMessage && (
+                <p className="text-xs text-vermilion/90 mt-2 leading-relaxed">
+                  {apiStatusMessage}
                 </p>
               )}
-              <p className="text-[11px] text-ink-soft dark:text-ink-dark/40 mt-2">
-                คีย์ถูกเข้ารหัสด้วย Windows และเก็บไว้ในโฟลเดอร์ข้อมูลผู้ใช้เท่านั้น ไม่ถูกส่งกลับมาแสดงในหน้านี้
+              <p className="text-xs text-ink-soft dark:text-ink-dark/40 mt-3">
+                {desktop ? (
+                  <>
+                    API Key: <code className="font-mono">••••••••••••</code> — แหล่งที่มา:{" "}
+                    {KEY_SOURCE_LABEL[desktop.apiKeySource]}
+                  </>
+                ) : (
+                  <>
+                    API Key: <code className="font-mono">GEMINI_API_KEY=••••••••••••</code> (ตั้งค่าใน{" "}
+                    <code className="font-mono">.env.local</code> ฝั่งเซิร์ฟเวอร์เท่านั้น ไม่แสดงค่าจริงในหน้านี้)
+                  </>
+                )}
               </p>
+
+              {desktop && (
+                <div className="mt-4 pt-4 border-t border-line dark:border-line-dark">
+                  <label className="flex items-center gap-1.5 text-xs font-medium text-ink dark:text-ink-dark mb-2">
+                    <KeyRound size={13} /> ตั้งค่า Gemini API Key สำหรับโปรแกรมนี้
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="password"
+                      value={keyInput}
+                      onChange={(e) => setKeyInput(e.target.value)}
+                      placeholder={
+                        desktop.apiKeyConfigured
+                          ? "ใส่คีย์ใหม่เพื่อแทนที่คีย์เดิม"
+                          : "วาง API Key จาก Google AI Studio"
+                      }
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="focus-ring flex-1 min-w-0 text-sm bg-transparent border border-line dark:border-line-dark rounded px-3 py-1.5 text-ink dark:text-ink-dark font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={saveApiKey}
+                      disabled={keyBusy || !keyInput.trim()}
+                      className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium bg-ai-600 hover:bg-ai-700 text-white rounded px-3 py-1.5 disabled:opacity-50"
+                    >
+                      {keyBusy && <Loader2 size={13} className="animate-spin" />} Save
+                    </button>
+                    {desktop.apiKeySource === "saved" && (
+                      <button
+                        type="button"
+                        onClick={removeApiKey}
+                        disabled={keyBusy}
+                        className="kotoba-btn focus-ring text-xs text-vermilion border border-vermilion/40 rounded px-3 py-1.5 hover:bg-vermilion/10 disabled:opacity-50"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                  {keyMessage && (
+                    <p
+                      className={`text-xs mt-2 ${
+                        keyMessage.ok ? "text-ai-600 dark:text-ai-300" : "text-vermilion"
+                      }`}
+                    >
+                      {keyMessage.text}
+                    </p>
+                  )}
+                  <p className="text-[11px] text-ink-soft dark:text-ink-dark/40 mt-2">
+                    คีย์ถูกเข้ารหัสด้วย Windows และเก็บไว้ในโฟลเดอร์ข้อมูลผู้ใช้เท่านั้น ไม่ถูกส่งกลับมาแสดงในหน้านี้
+                  </p>
+                </div>
+              )}
             </div>
-          )}
-        </div>
+          }
+        />
       </section>
       )}
 
@@ -1145,10 +1235,10 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
               <div className="flex items-center justify-between gap-3">
                 <span className="text-ink dark:text-ink-dark font-medium">OCR Engine</span>
                 <span className="text-[11px] text-ink-soft dark:text-ink-dark/50">
-                  {ocrEngine === "gemini"
-                    ? "แนะนำ: แม่นยำสูงสุด (แยก きよう/きょ, つ/っ)"
-                    : ocrEngine === "auto"
-                      ? "Windows OCR เร็วพิเศษ → Gemini fallback"
+                  {ocrEngine === "auto"
+                    ? "แนะนำ (ค่าเริ่มต้น): Windows OCR 0 Quota → Gemini fallback อัตโนมัติ"
+                    : ocrEngine === "gemini"
+                      ? "แม่นยำสูงสุด (แยก きよう/きょ, つ/っ · ใช้ Gemini Token)"
                       : "Windows OCR เท่านั้น (0 Quota)"}
                 </span>
               </div>

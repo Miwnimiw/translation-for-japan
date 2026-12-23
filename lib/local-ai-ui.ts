@@ -10,18 +10,35 @@ import {
   isLocalCacheModelKey,
   type LocalAiSettings,
 } from "./local-ai-settings";
+import {
+  buildCloudCacheModelKey,
+  getCloudProviderDisplayName,
+  parseCloudCacheModelKey,
+  type CloudAiSettings,
+  type NonGeminiCloudProviderId,
+} from "./cloud-ai-settings";
 
-// Pure UI & routing helpers for Pillar 3 (Stage C) — zero React, zero window,
-// 100% unit-testable in Node.
+// Pure UI & routing helpers for Pillar 3 (Stage C) + Multi-Provider Cloud AI — zero React,
+// zero window, 100% unit-testable in Node.
 
-export type TranslationDisplaySource = LocalTranslationSource | "local-ai";
-export type RequestedTranslationProvider = "gemini" | "local";
+export type TranslationDisplaySource = LocalTranslationSource | "local-ai" | "cloud-ai";
+export type RequestedTranslationProvider = "gemini" | "local" | "cloud";
+
+export interface CloudRouteConfig {
+  preset: NonGeminiCloudProviderId;
+  model: string;
+  baseUrl?: string;
+}
 
 export const LOCAL_AI_ESCALATE_GEMINI_LABEL = "แปลละเอียดด้วย Gemini AI";
 export const LOCAL_AI_RETRY_GEMINI_LABEL = "ลองแปลด้วย Gemini AI แทน";
 export const LOCAL_AI_RETRY_VOCAB_GEMINI_LABEL = "ลองวิเคราะห์ด้วย Gemini AI แทน";
 export const LOCAL_AI_MISSING_MODEL_MESSAGE =
   "เปิดใช้งาน Local AI Mode อยู่ แต่ยังไม่ได้เลือกโมเดลในหน้า Settings กรุณาเลือกโมเดลก่อน หรือกดลองใช้ Gemini AI แทน";
+export const CLOUD_AI_MISSING_MODEL_MESSAGE =
+  "ยังไม่ได้ระบุชื่อโมเดลสำหรับผู้ให้บริการ Cloud AI ที่เลือก กรุณาตั้งค่าในหน้า Settings";
+export const CLOUD_AI_MISSING_BASE_URL_MESSAGE =
+  "ยังไม่ได้ระบุ Base URL (https://...) สำหรับ Custom AI ในหน้า Settings";
 
 export interface LocalAiRouteDecision {
   provider: RequestedTranslationProvider;
@@ -29,33 +46,109 @@ export interface LocalAiRouteDecision {
     baseUrl: string;
     model: string;
   };
+  cloudConfig?: CloudRouteConfig;
   /**
    * Ordered list of Cache v2 `model` keys to probe:
-   * - Local AI active: `["", "local:<model>"]` (prefer existing 0-token Gemini cache first,
-   *   then this local model's cache).
-   * - Gemini mode or explicit Gemini escalation: `[""]` only (never serve a local-model cache hit).
+   * - Local AI active (Gemini cloud): `["", "local:<model>"]`
+   * - Local AI active (Non-Gemini cloud): `["cloud:<preset>:<model>", "", "local:<model>"]`
+   * - Cloud AI active: `["cloud:<preset>:<model>"]`
+   * - Gemini mode or explicit Gemini escalation: `[""]` only.
    */
   cacheProbeModels: string[];
-  /** Cache v2 `model` key used when writing a fresh response (`"local:<model>"` or `""`). */
+  /** Cache v2 `model` key used when writing a fresh response (`"local:<model>"`, `"cloud:<preset>:<model>"`, or `""`). */
   cacheWriteModel: string;
-  /** True only when Local AI is active AND the user explicitly enabled automatic Gemini fallback. */
+  /** True only when Local AI is active AND the user explicitly enabled automatic cloud fallback. */
   fallbackToGemini: boolean;
-  /** Non-null when Local AI is ON with strict Zero-Token mode (`fallbackToGemini: false`) but no model is selected. */
+  /** Target cloud provider used when Local AI falls back automatically (`"gemini"` or `"cloud"`). */
+  fallbackProvider?: "gemini" | "cloud";
+  fallbackCloudConfig?: CloudRouteConfig;
+  fallbackCacheWriteModel?: string;
+  /** Non-null when active engine config is incomplete (missing model or custom Base URL). */
   missingModelError: string | null;
+}
+
+function resolveCloudTarget(cloudSettings?: CloudAiSettings): {
+  provider: "gemini" | "cloud";
+  cloudConfig?: CloudRouteConfig;
+  cacheWriteModel: string;
+  missingModelError: string | null;
+} {
+  if (!cloudSettings || cloudSettings.activeProvider === "gemini") {
+    return {
+      provider: "gemini",
+      cacheWriteModel: "",
+      missingModelError: null,
+    };
+  }
+
+  const preset = cloudSettings.activeProvider;
+  const model = (cloudSettings.models?.[preset] ?? "").trim();
+  const baseUrl = preset === "custom" ? (cloudSettings.customBaseUrl ?? "").trim() : undefined;
+
+  if (preset === "custom" && !baseUrl) {
+    return {
+      provider: "cloud",
+      cacheWriteModel: "",
+      missingModelError: CLOUD_AI_MISSING_BASE_URL_MESSAGE,
+    };
+  }
+  if (!model) {
+    return {
+      provider: "cloud",
+      cacheWriteModel: "",
+      missingModelError: CLOUD_AI_MISSING_MODEL_MESSAGE,
+    };
+  }
+
+  return {
+    provider: "cloud",
+    cloudConfig: {
+      preset,
+      model,
+      ...(baseUrl ? { baseUrl } : {}),
+    },
+    cacheWriteModel: buildCloudCacheModelKey(preset, model),
+    missingModelError: null,
+  };
 }
 
 /**
  * Pure routing decision shared by `/translation` and `/ocr`.
  * Enforces:
- * - Strict Zero-Token safe default (`fallbackToGemini: false` never silently spends Gemini tokens).
+ * - Strict Zero-Token safe default (`fallbackToGemini: false` never silently spends cloud tokens).
  * - Explicit `forceProvider: "gemini"` escalation always routes to Gemini.
- * - Asymmetric Cache v2 model isolation (`""` vs `"local:<model>"`).
+ * - Model-isolated Cache v2 keys (`""` vs `"local:<model>"` vs `"cloud:<preset>:<model>"`).
  */
 export function resolveLocalAiRouting(
   settings: LocalAiSettings,
-  options?: { forceProvider?: "gemini" }
+  options?: {
+    forceProvider?: "gemini" | "cloud";
+    cloudSettings?: CloudAiSettings;
+  }
 ): LocalAiRouteDecision {
-  if (options?.forceProvider === "gemini" || !settings.enabled) {
+  if (options?.forceProvider === "gemini") {
+    return {
+      provider: "gemini",
+      cacheProbeModels: [""],
+      cacheWriteModel: "",
+      fallbackToGemini: false,
+      missingModelError: null,
+    };
+  }
+
+  const cloudTarget = resolveCloudTarget(options?.cloudSettings);
+
+  if (options?.forceProvider === "cloud" || !settings.enabled) {
+    if (cloudTarget.provider === "cloud") {
+      return {
+        provider: "cloud",
+        ...(cloudTarget.cloudConfig ? { cloudConfig: cloudTarget.cloudConfig } : {}),
+        cacheProbeModels: cloudTarget.cacheWriteModel ? [cloudTarget.cacheWriteModel] : [],
+        cacheWriteModel: cloudTarget.cacheWriteModel,
+        fallbackToGemini: false,
+        missingModelError: cloudTarget.missingModelError,
+      };
+    }
     return {
       provider: "gemini",
       cacheProbeModels: [""],
@@ -68,6 +161,16 @@ export function resolveLocalAiRouting(
   const trimmedModel = typeof settings.model === "string" ? settings.model.trim() : "";
   if (!trimmedModel) {
     if (settings.fallbackToGemini) {
+      if (cloudTarget.provider === "cloud" && !cloudTarget.missingModelError && cloudTarget.cloudConfig) {
+        return {
+          provider: "cloud",
+          cloudConfig: cloudTarget.cloudConfig,
+          cacheProbeModels: [cloudTarget.cacheWriteModel],
+          cacheWriteModel: cloudTarget.cacheWriteModel,
+          fallbackToGemini: false,
+          missingModelError: null,
+        };
+      }
       return {
         provider: "gemini",
         cacheProbeModels: [""],
@@ -86,15 +189,32 @@ export function resolveLocalAiRouting(
   }
 
   const cacheModelKey = buildLocalCacheModelKey(trimmedModel);
+  const hasValidCloudTarget =
+    cloudTarget.provider === "cloud" && !cloudTarget.missingModelError && Boolean(cloudTarget.cloudConfig);
+  const probeModels = hasValidCloudTarget
+    ? [cloudTarget.cacheWriteModel, "", cacheModelKey]
+    : ["", cacheModelKey];
+
   return {
     provider: "local",
     localConfig: {
       baseUrl: settings.baseUrl,
       model: trimmedModel,
     },
-    cacheProbeModels: ["", cacheModelKey],
+    cacheProbeModels: probeModels,
     cacheWriteModel: cacheModelKey,
     fallbackToGemini: Boolean(settings.fallbackToGemini),
+    ...(settings.fallbackToGemini
+      ? {
+          fallbackProvider: hasValidCloudTarget ? "cloud" : "gemini",
+          ...(hasValidCloudTarget && cloudTarget.cloudConfig
+            ? {
+                fallbackCloudConfig: cloudTarget.cloudConfig,
+                fallbackCacheWriteModel: cloudTarget.cacheWriteModel,
+              }
+            : { fallbackCacheWriteModel: "" }),
+        }
+      : {}),
     missingModelError: null,
   };
 }
@@ -112,6 +232,20 @@ export function buildLocalAiBadgeText(
 }
 
 /**
+ * Formats the Cloud AI source badge shown in `/translation` and `/ocr`.
+ */
+export function buildCloudAiBadgeText(
+  preset: NonGeminiCloudProviderId,
+  model: string | null | undefined,
+  options?: { fromCache?: boolean }
+): string {
+  const providerLabel = getCloudProviderDisplayName(preset);
+  const trimmed = typeof model === "string" ? model.trim() : "";
+  const prefix = options?.fromCache ? `จากแคช ${providerLabel} (0 Token)` : `จาก ${providerLabel}`;
+  return trimmed ? `${prefix} · ${trimmed}` : prefix;
+}
+
+/**
  * Extracts the bare local model name from a Cache v2 model tag (`"local:<model>"`).
  */
 export function extractModelFromCacheKey(modelKey: string | null | undefined): string | null {
@@ -120,7 +254,16 @@ export function extractModelFromCacheKey(modelKey: string | null | undefined): s
 }
 
 /**
- * Builds the `POST /api/translate` JSON request body for either Gemini or Local AI.
+ * Extracts Cloud AI preset & model from a Cache v2 model tag (`"cloud:<preset>:<model>"`).
+ */
+export function extractCloudFromCacheKey(
+  modelKey: string | null | undefined
+): { provider: NonGeminiCloudProviderId; model: string } | null {
+  return parseCloudCacheModelKey(modelKey);
+}
+
+/**
+ * Builds the `POST /api/translate` JSON request body for Gemini, Local AI, or Cloud AI.
  */
 export function buildTranslateRequestPayload(input: {
   text: string;
@@ -130,6 +273,7 @@ export function buildTranslateRequestPayload(input: {
   context?: readonly string[];
   provider: RequestedTranslationProvider;
   localConfig?: { baseUrl: string; model: string };
+  cloudConfig?: CloudRouteConfig;
 }): Record<string, unknown> {
   const base: Record<string, unknown> = {
     text: input.text,
@@ -147,6 +291,13 @@ export function buildTranslateRequestPayload(input: {
     base.localConfig = {
       baseUrl: input.localConfig.baseUrl,
       model: input.localConfig.model,
+    };
+  } else if (input.provider === "cloud" && input.cloudConfig) {
+    base.provider = "cloud";
+    base.cloudConfig = {
+      preset: input.cloudConfig.preset,
+      model: input.cloudConfig.model,
+      ...(input.cloudConfig.baseUrl ? { baseUrl: input.cloudConfig.baseUrl } : {}),
     };
   }
 

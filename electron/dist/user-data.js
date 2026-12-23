@@ -280,6 +280,7 @@ function hasExistingProfileData(dir) {
         path.join(dir, "IndexedDB"),
         path.join(dir, "settings.json"),
         path.join(dir, "gemini-key.bin"),
+        path.join(dir, "cloud-ai-keys.bin"),
         path.join(dir, "migration.json"),
         path.join(dir, "profile-meta.json"),
     ];
@@ -391,7 +392,7 @@ function runSafeMigration(config) {
         if (fs.existsSync(srcIDB)) {
             fs.cpSync(srcIDB, dstIDB, { recursive: true });
         }
-        for (const file of ["settings.json", "gemini-key.bin"]) {
+        for (const file of ["settings.json", "gemini-key.bin", "cloud-ai-keys.bin"]) {
             const srcFile = path.join(legacyDir, file);
             const dstFile = path.join(target, file);
             if (fs.existsSync(srcFile) && !fs.existsSync(dstFile)) {

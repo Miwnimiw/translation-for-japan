@@ -94,7 +94,7 @@ test("Every targetCategory in USER_GUIDE_CONTENT exists in SETTINGS_CATEGORY_MAP
   });
 
   assert.ok(referencedTargets.length >= 10, "Guide should provide internal category jump links");
-  for (const required of ["language", "gemini", "local-cloud", "desktop", "data"]) {
+  for (const required of ["language", "personalization", "gemini", "local-cloud", "desktop", "data"]) {
     assert.ok(
       referencedTargets.includes(required),
       `Expected at least one deep-link to category: ${required}`
@@ -175,8 +175,23 @@ test("USER_GUIDE_CONTENT preserves exact verified UI labels, exact error message
     "เชื่อมต่อ Gemini API สำเร็จ",
     "ไม่สามารถเชื่อมต่อ Gemini API ได้",
     "Local Cloud & Zero-Token Mode",
+    "ผู้ให้บริการ Cloud AI หลัก (Active Provider)",
+    "Google Gemini (แนะนำ)",
+    "OpenAI",
+    "OpenRouter",
+    "Groq",
+    "DeepSeek",
+    "Claude (Anthropic)",
+    "Custom (OpenAI-Compatible)",
+    "Endpoint Base URL (HTTPS)",
+    "Model ID",
+    "โหลดรายชื่อโมเดล",
+    "ทดสอบการเชื่อมต่อ",
+    "รับ API Key",
+    "สลับ OCR เป็น Windows OCR",
     "เปิดใช้งานพจนานุกรมในเครื่อง",
     "จัดการชุดพจนานุกรม",
+    "ทดสอบค้นหาแบบออฟไลน์ (0 Token)",
     "นำเข้า Pack (.json)",
     "กู้คืนชุดเริ่มต้น",
     "AI ยังไม่ตรวจ",
@@ -185,9 +200,18 @@ test("USER_GUIDE_CONTENT preserves exact verified UI labels, exact error message
     "เปิดใช้งาน Local AI Mode (Zero-Token)",
     "ทดสอบการเชื่อมต่อ & โหลดรายชื่อโมเดล",
     "โมเดลที่ใช้แปล (Model)",
+    "ดูสเปกคอมที่แนะนำ (3 ระดับ)",
     "สลับไปใช้ Gemini API อัตโนมัติเมื่อ Local AI ไม่ตอบสนอง",
     "แปลละเอียดด้วย Gemini AI",
     "ลองแปลด้วย Gemini AI แทน",
+    "ลองวิเคราะห์ด้วย Gemini AI แทน",
+    "บริบทต่อเนื่อง (0/3)",
+    "ล้างบริบท",
+    "วิเคราะห์คำศัพท์และไวยากรณ์เชิงลึก",
+    "อ่านใหม่ด้วย AI (Gemini)",
+    "Personalization · Motion & Animation",
+    "Enable Animations",
+    "Reset Personalization",
     "Desktop App",
     "Windows OCR",
     "Auto (Hybrid)",
@@ -217,16 +241,20 @@ test("USER_GUIDE_CONTENT preserves exact verified UI labels, exact error message
 
   // Cross-check every exact error message against the live source files
   const geminiSrc = fs.readFileSync(path.resolve("lib/gemini.ts"), "utf-8");
+  const cloudLlmSrc = fs.readFileSync(path.resolve("lib/cloud-llm.ts"), "utf-8");
   const localLlmSrc = fs.readFileSync(path.resolve("lib/local-llm.ts"), "utf-8");
+  const localAiUiSrc = fs.readFileSync(path.resolve("lib/local-ai-ui.ts"), "utf-8");
   const translationPageSrc = fs.readFileSync(path.resolve("app/translation/page.tsx"), "utf-8");
 
   const errors = guideMod.USER_GUIDE_CONTENT.quotaErrors.errors;
   const geminiErrors = errors.filter((e) => e.group === "gemini");
+  const cloudAiErrors = errors.filter((e) => e.group === "cloud-ai");
   const localAiErrors = errors.filter((e) => e.group === "local-ai");
   const clientErrors = errors.filter((e) => e.group === "client");
 
   assert.equal(geminiErrors.length, 18, "Expected all 18 verified Gemini error messages");
-  assert.ok(localAiErrors.length >= 3, "Expected Local AI error messages");
+  assert.ok(cloudAiErrors.length >= 8, "Expected verified Multi-Provider Cloud AI error messages");
+  assert.ok(localAiErrors.length >= 5, "Expected Local AI error messages");
   assert.equal(clientErrors.length, 1, "Expected client offline fallback message");
 
   for (const entry of geminiErrors) {
@@ -235,10 +263,16 @@ test("USER_GUIDE_CONTENT preserves exact verified UI labels, exact error message
       `Gemini guide error message does not match lib/gemini.ts verbatim: ${entry.exactMessage}`
     );
   }
+  for (const entry of cloudAiErrors) {
+    assert.ok(
+      cloudLlmSrc.includes(entry.exactMessage) || localAiUiSrc.includes(entry.exactMessage),
+      `Cloud AI guide error message does not match lib/cloud-llm.ts or lib/local-ai-ui.ts verbatim: ${entry.exactMessage}`
+    );
+  }
   for (const entry of localAiErrors) {
     assert.ok(
-      localLlmSrc.includes(entry.exactMessage),
-      `Local AI guide error message does not match lib/local-llm.ts verbatim: ${entry.exactMessage}`
+      localLlmSrc.includes(entry.exactMessage) || localAiUiSrc.includes(entry.exactMessage),
+      `Local AI guide error message does not match lib/local-llm.ts or lib/local-ai-ui.ts verbatim: ${entry.exactMessage}`
     );
   }
   for (const entry of clientErrors) {
@@ -249,13 +283,27 @@ test("USER_GUIDE_CONTENT preserves exact verified UI labels, exact error message
   }
 });
 
-test("SettingsPanel wires UserGuideView safely while preserving SettingsPopover and 6 GIF categories", () => {
+test("SettingsPanel wires UserGuideView and Guide.gif safely while preserving SettingsPopover and 6 GIF categories", () => {
+  const categoriesMod = loadTsModule("lib/settings-categories.ts");
   const panelSrc = fs.readFileSync(path.resolve("components/SettingsPanel.tsx"), "utf-8");
   const guideViewSrc = fs.readFileSync(path.resolve("components/UserGuideView.tsx"), "utf-8");
   const popoverSrc = fs.readFileSync(path.resolve("components/SettingsPopover.tsx"), "utf-8");
 
+  // Guide.gif asset and allowlisted resolver checks
+  assert.equal(categoriesMod.GUIDE_GIF_FILE_NAME, "Guide.gif");
+  assert.equal(categoriesMod.GUIDE_ICON_URL, "/api/settings-icon/guide");
+  assert.equal(categoriesMod.resolveSettingsGifFileName("guide"), "Guide.gif");
+  const guideGifPath = path.resolve("gif-refs", categoriesMod.GUIDE_GIF_FILE_NAME);
+  assert.ok(fs.existsSync(guideGifPath), "Missing Guide.gif in gif-refs/");
+  assert.equal(
+    fs.readFileSync(guideGifPath).subarray(0, 4).toString("ascii"),
+    "GIF8",
+    "Guide.gif must be a valid GIF file"
+  );
+
   // SettingsPanel minimal wiring checks
   assert.ok(panelSrc.includes('import UserGuideView from "./UserGuideView"'), "SettingsPanel imports UserGuideView");
+  assert.ok(panelSrc.includes("GUIDE_ICON_URL"), "SettingsPanel uses GUIDE_ICON_URL for Guide icon");
   assert.ok(
     panelSrc.includes('useState<"guide" | SettingsCategoryId | null>(null)'),
     "SettingsPanel extends activeCategory locally with guide"
@@ -263,12 +311,13 @@ test("SettingsPanel wires UserGuideView safely while preserving SettingsPopover 
   assert.ok(panelSrc.includes('setActiveCategory("guide")'), "SettingsPanel provides User Guide entry point");
   assert.ok(panelSrc.includes("onNavigateCategory={(categoryId) => setActiveCategory(categoryId)}"), "SettingsPanel passes internal category jump handler");
 
-  // UserGuideView accessibility & external-link safety checks
+  // UserGuideView accessibility, Cloud AI error group, & external-link safety checks
   assert.ok(guideViewSrc.includes('role="tablist"'), "UserGuideView renders accessible tablist");
   assert.ok(guideViewSrc.includes('role="tab"'), "UserGuideView renders accessible tabs");
   assert.ok(guideViewSrc.includes("aria-selected={selected}"), "UserGuideView binds aria-selected");
   assert.ok(guideViewSrc.includes('role="tabpanel"'), "UserGuideView renders accessible tabpanels");
   assert.ok(guideViewSrc.includes("aria-expanded={isOpen}"), "UserGuideView renders accessible accordions");
+  assert.ok(guideViewSrc.includes('"cloud-ai"'), "UserGuideView exposes Cloud AI error filter group");
   assert.ok(guideViewSrc.includes("isSafeGuideExternalUrl("), "UserGuideView validates external URLs strictly");
   assert.ok(guideViewSrc.includes("openGuideExternalUrl("), "UserGuideView delegates Electron external links via openGuideExternalUrl");
   assert.ok(guideViewSrc.includes('target="_blank"'), "UserGuideView sets target=_blank for Web links");

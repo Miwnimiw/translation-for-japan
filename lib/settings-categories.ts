@@ -88,11 +88,17 @@ export const SETTINGS_CATEGORY_GROUPS: readonly (readonly SettingsCategoryDefini
     SETTINGS_CATEGORIES.filter((c) => c.group === 3),
   ]);
 
+export const GUIDE_GIF_FILE_NAME = "Guide.gif";
+export const GUIDE_ICON_URL = "/api/settings-icon/guide";
+
 /**
- * Resolves a validated Settings category key to its exact allowlisted GIF filename
- * inside `gif-refs/`, or `null` for any unknown key.
+ * Resolves a validated Settings category key (or `"guide"`) to its exact allowlisted
+ * GIF filename inside `gif-refs/`, or `null` for any unknown key.
  */
 export function resolveSettingsGifFileName(key: string): string | null {
+  if (key === "guide") {
+    return GUIDE_GIF_FILE_NAME;
+  }
   if (!Object.prototype.hasOwnProperty.call(SETTINGS_CATEGORY_MAP, key)) {
     return null;
   }

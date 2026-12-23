@@ -13,6 +13,11 @@ import {
 } from "@/lib/schemas";
 
 import { classifyLocalLlmError, translateCoreLocal, translateVocabularyLocal } from "@/lib/local-llm";
+import {
+  classifyCloudLlmError,
+  translateCoreCloud,
+  translateVocabularyCloud,
+} from "@/lib/cloud-llm";
 
 export const runtime = "nodejs";
 
@@ -54,7 +59,87 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(errorResponse, { status: 400 });
   }
 
-  const { text, sourceLanguage, targetLanguage, task, context, provider, localConfig } = parseResult.data;
+  const { text, sourceLanguage, targetLanguage, task, context, provider, localConfig, cloudConfig } =
+    parseResult.data;
+
+  if (provider === "cloud") {
+    if (!cloudConfig) {
+      const errorResponse: TranslationErrorResponse = {
+        success: false,
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "กรุณาระบุการตั้งค่าผู้ให้บริการ Cloud AI",
+        },
+      };
+      return NextResponse.json(errorResponse, { status: 400 });
+    }
+    try {
+      if (task === "vocabulary") {
+        const vocabResult = await translateVocabularyCloud(text, sourceLanguage, cloudConfig, {
+          signal: req.signal,
+        });
+        const successResponse: TranslationSuccessResponse = {
+          success: true,
+          provider: "cloud",
+          cloudPreset: cloudConfig.preset,
+          modelUsed: cloudConfig.model,
+          data: {
+            originalText: vocabResult.word || text,
+            reading: vocabResult.reading ?? null,
+            translatedText: vocabResult.meaning.join(", "),
+            sourceLanguage: vocabResult.sourceLanguage,
+            targetLanguage,
+            vocabularyDetails: vocabResult,
+          },
+          result: vocabResult,
+        };
+        return NextResponse.json(successResponse);
+      }
+
+      const translationOutput = await translateCoreCloud(
+        text,
+        sourceLanguage,
+        targetLanguage,
+        cloudConfig,
+        { signal: req.signal, context }
+      );
+      const successResponse: TranslationSuccessResponse = {
+        success: true,
+        provider: "cloud",
+        cloudPreset: cloudConfig.preset,
+        modelUsed: cloudConfig.model,
+        data: {
+          originalText: translationOutput.originalText,
+          reading: translationOutput.reading ?? null,
+          translatedText: translationOutput.translatedText,
+          sourceLanguage: translationOutput.sourceLanguage,
+          targetLanguage: translationOutput.targetLanguage,
+        },
+        result: {
+          sourceLanguage: translationOutput.sourceLanguage,
+          word: translationOutput.originalText,
+          reading: translationOutput.reading ?? null,
+          meaning: [translationOutput.translatedText],
+          explanation: "",
+          examples: [],
+          relatedWords: [],
+        },
+      };
+      return NextResponse.json(successResponse);
+    } catch (err) {
+      const failure = classifyCloudLlmError(err);
+      const errorResponse: TranslationErrorResponse = {
+        success: false,
+        error: {
+          code: req.signal.aborted ? "CLOUD_AI_ABORTED" : failure.code,
+          message: req.signal.aborted ? "คำขอถูกยกเลิกแล้ว" : failure.userMessage,
+        },
+      };
+      return NextResponse.json(errorResponse, {
+        status: req.signal.aborted ? 499 : failure.httpStatus,
+      });
+    }
+  }
 
   if (provider === "local") {
     if (!localConfig) {

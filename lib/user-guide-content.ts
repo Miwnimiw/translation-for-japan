@@ -80,7 +80,7 @@ export interface GuideTokenMatrixRow {
 
 export interface GuideErrorEntry {
   key: string;
-  group: "gemini" | "local-ai" | "client";
+  group: "gemini" | "cloud-ai" | "local-ai" | "client";
   cause: string;
   exactMessage: string;
   meaning: string;
@@ -186,7 +186,7 @@ export const GUIDE_TABS: readonly GuideTabDefinition[] = Object.freeze([
     id: "api-key",
     key: "guide.tab.api-key",
     label: "API Key",
-    description: "วิธีขอ ใส่ เปลี่ยน และดูแลความปลอดภัย Gemini API Key",
+    description: "ตั้งค่า Gemini และ Cloud AI หลายค่าย (OpenAI, OpenRouter, Groq, DeepSeek, Claude, Custom)",
   },
   {
     id: "zero-token",
@@ -198,13 +198,13 @@ export const GUIDE_TABS: readonly GuideTabDefinition[] = Object.freeze([
     id: "quota-errors",
     key: "guide.tab.quota-errors",
     label: "โควตา/Error",
-    description: "Token คืออะไร และต้องทำอย่างไรเมื่อขึ้นข้อความแจ้งเตือน",
+    description: "Token คืออะไร และวิธีแก้เมื่อขึ้นข้อความแจ้งเตือนจาก Gemini, Cloud AI หรือ Local AI",
   },
   {
     id: "features",
     key: "guide.tab.features",
     label: "ฟีเจอร์",
-    description: "วิธีใช้ Text Extractor (OCR), Saved Text, Flashcards และล้างข้อมูล",
+    description: "วิธีใช้ Translation, OCR, Saved Text, Flashcards, ปรับแต่งธีม และจัดการข้อมูล",
   },
   {
     id: "troubleshoot-faq",
@@ -218,7 +218,7 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
   meta: {
     key: "guide.meta.root",
     title: "คู่มือการใช้งาน (User Guide)",
-    subtitle: "ตั้งค่า Gemini API Key, โหมดประหยัดโควตา (Zero-Token) และวิธีแก้ปัญหาพบบ่อย",
+    subtitle: "ตั้งค่า Gemini & Cloud AI หลายค่าย, โหมดประหยัดโควตา (Zero-Token), OCR และวิธีแก้ปัญหาพบบ่อย",
     backLabel: "Settings",
   },
   tabs: GUIDE_TABS,
@@ -227,7 +227,7 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
     key: "guide.quick-start.section",
     heading: "เริ่มต้นใช้งานใน 6 ขั้นตอน",
     intro:
-      "Kotoba แปลภาษาญี่ปุ่นหรืออังกฤษเป็นไทย โดยค้นจากข้อมูลในเครื่องก่อนเสมอ (ฟรี 0 Token) แล้วค่อยส่งให้ AI เมื่อเป็นประโยคใหม่หรือคำที่ยังไม่เคยแปล",
+      "Kotoba แปลภาษาญี่ปุ่นหรืออังกฤษเป็นไทย โดยค้นจากข้อมูลในเครื่องก่อนเสมอ (ฟรี 0 Token) แล้วค่อยส่งให้ Local AI หรือผู้ให้บริการ Cloud AI ที่คุณเลือกเมื่อเป็นประโยคใหม่หรือคำที่ยังไม่เคยแปล",
     steps: [
       {
         key: "guide.quick-start.step-1",
@@ -241,13 +241,13 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
       },
       {
         key: "guide.quick-start.step-2",
-        title: "2. ขอ Gemini API Key จาก Google AI Studio",
-        body: "หากต้องการแปลประโยคยาว วิเคราะห์ไวยากรณ์ หรือใช้ Gemini OCR ให้สมัครและสร้าง API Key ส่วนตัวที่ Google AI Studio ก่อน (เงื่อนไขสิทธิ์ใช้งาน โควตาฟรี และหน้าตาเว็บอาจเปลี่ยนแปลงตามประกาศล่าสุดของ Google)",
+        title: "2. เลือกค่าย Cloud AI และขอ API Key",
+        body: "แนะนำเริ่มต้นด้วย “Google Gemini (แนะนำ)” จาก Google AI Studio เพราะรองรับทั้งการแปลภาษาและ OCR อ่านภาพความแม่นยำสูง หรือจะเลือกค่ายอื่นอย่าง OpenAI, OpenRouter (มีโมเดล :free), Groq (มี Free Tier), DeepSeek, Claude (Anthropic) หรือ Custom (OpenAI-Compatible) ก็ได้เช่นกัน",
         externalLink: {
           key: "guide.quick-start.link-aistudio",
-          label: "เปิด Google AI Studio (สร้าง API Key)",
+          label: "เปิด Google AI Studio (สร้าง Gemini API Key)",
           url: "https://aistudio.google.com/apikey",
-          note: "ลิงก์ภายนอก · เงื่อนไข/หน้าตาเว็บอาจเปลี่ยนแปลงตามประกาศล่าสุดของ Google",
+          note: "ลิงก์ภายนอก · เงื่อนไข/หน้าตาเว็บอาจเปลี่ยนแปลงตามประกาศล่าสุดของผู้ให้บริการ",
           verifyExternal: true,
         },
         verifyExternal: true,
@@ -255,8 +255,8 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
       {
         key: "guide.quick-start.step-3",
         title: "3. วางคีย์ใน Kotoba แล้วกด Save",
-        body: "บนแอป Windows Desktop เปิดหมวด “Gemini API Configuration” มองหาหัวข้อ “ตั้งค่า Gemini API Key สำหรับโปรแกรมนี้” วางคีย์ลงในช่อง “วาง API Key จาก Google AI Studio” แล้วกด “Save” (ส่วนเวอร์ชันเว็บจะใช้ค่าจากฝั่งเซิร์ฟเวอร์ ไม่ต้องกรอกในหน้านี้)",
-        tip: "เมื่อกด Save แล้วแอปจะขึ้น “บันทึก API Key แล้ว” และรีสตาร์ตเซิร์ฟเวอร์ในเครื่องอัตโนมัติ",
+        body: "บนแอป Windows Desktop เปิดหมวด “Gemini API Configuration” (หัวข้อ AI API Configuration (Gemini & Multi-Provider)) เลือกค่ายที่ต้องการใน “ผู้ให้บริการ Cloud AI หลัก (Active Provider)” — หากใช้ Gemini วางคีย์ในช่อง “วาง API Key จาก Google AI Studio” ใต้หัวข้อ “ตั้งค่า Gemini API Key สำหรับโปรแกรมนี้” แล้วกด “Save” (ส่วนค่ายอื่นให้วางคีย์ กด “Save” และเลือก “Model ID”)",
+        tip: "เมื่อกด Save แล้วแอปจะขึ้น “บันทึก API Key แล้ว” (หรือบันทึก API Key ของค่ายที่เลือกแบบเข้ารหัส DPAPI) และรีสตาร์ตเซิร์ฟเวอร์ในเครื่องอัตโนมัติ",
         action: {
           key: "guide.quick-start.action-gemini",
           label: "ไปที่ Gemini API Configuration",
@@ -264,25 +264,25 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
         },
         screenshot: {
           key: "guide.quick-start.shot-gemini-key",
-          caption: "ภาพตัวอย่าง: หน้า Gemini API Configuration และช่องกรอก API Key บน Desktop",
+          caption: "ภาพตัวอย่าง: หน้า Gemini API Configuration และตัวเลือกผู้ให้บริการ Cloud AI หลักบน Desktop",
         },
       },
       {
         key: "guide.quick-start.step-4",
         title: "4. ตรวจสอบสถานะการเชื่อมต่อ",
-        body: "รอสักครู่หรือกดปุ่ม “Recheck” จนกว่าจะเห็นข้อความ “เชื่อมต่อ Gemini API สำเร็จ” หากขึ้น “ไม่สามารถเชื่อมต่อ Gemini API ได้” ให้ตรวจสอบคีย์หรืออินเทอร์เน็ตอีกครั้ง",
-        tip: "การกด Save เป็นการบันทึกลงเครื่องเท่านั้น ยังไม่ได้ตรวจสิทธิ์กับ Google จนกว่าสถานะจะขึ้นว่าเชื่อมต่อสำเร็จ",
+        body: "สำหรับ Gemini รอสักครู่หรือกดปุ่ม “Recheck” จนกว่าจะเห็น “เชื่อมต่อ Gemini API สำเร็จ” ส่วนค่าย Cloud AI อื่นให้กดปุ่ม “ทดสอบการเชื่อมต่อ” หากขึ้น “ไม่สามารถเชื่อมต่อ Gemini API ได้” หรือเชื่อมต่อไม่สำเร็จ ให้ตรวจคีย์ ชื่อโมเดล หรืออินเทอร์เน็ตอีกครั้ง",
+        tip: "การกด Save เป็นการบันทึกลงเครื่องเท่านั้น ควรตรวจสถานะด้วย “Recheck” หรือ “ทดสอบการเชื่อมต่อ” เพื่อยืนยันว่าคีย์ใช้งานได้จริง",
       },
       {
         key: "guide.quick-start.step-5",
         title: "5. ลองแปลคำหรือประโยคแรก",
-        body: "เปิดหน้า Translation พิมพ์คำหรือประโยคภาษาญี่ปุ่น/อังกฤษ แล้วกดแปล คำเดี่ยวพื้นฐานที่อยู่ในชุดเริ่มต้น (572 คำ) จะขึ้นป้าย “จากพจนานุกรมในเครื่อง (0 Token)” ทันทีโดยไม่เสียโควตา",
-        tip: "ข้อควรรู้: ถ้าคำที่ทดสอบตรงกับพจนานุกรมหรือแคชในเครื่อง ระบบจะตอบจากเครื่องโดยไม่เรียก Gemini ดังนั้นการลองแปลประโยคใหม่จะช่วยยืนยันการเชื่อมต่อ Gemini ได้ชัดที่สุด",
+        body: "เปิดหน้า Translation พิมพ์คำหรือประโยคแล้วกด Enter เพื่อแปลทันที (กด Shift+Enter เพื่อขึ้นบรรทัดใหม่ และรองรับปุ่ม Enter ยืนยันตัวคันจิของ IME ญี่ปุ่น) คำเดี่ยวพื้นฐานที่อยู่ในชุดเริ่มต้น (572 คำ) จะขึ้นป้าย “จากพจนานุกรมในเครื่อง (0 Token)” ทันทีโดยไม่เสียโควตา",
+        tip: "ข้อควรรู้: โหมด “บริบทต่อเนื่อง (0/3)” ปิดเป็นค่าเริ่มต้นเพื่อให้คำเดี่ยวค้นจากพจนานุกรมในเครื่องได้เสมอ หากต้องการทดสอบการเชื่อมต่อ Cloud AI ให้ลองแปลประโยคใหม่ที่ยังไม่เคยอยู่ในแคช",
       },
       {
         key: "guide.quick-start.step-6",
         title: "6. (ทางเลือก) เปิดโหมดประหยัดโควตาและ OCR",
-        body: "เข้าไปที่ “Local Cloud & Zero-Token Mode” เพื่อจัดการแคช พจนานุกรมในเครื่อง หรือเชื่อม Ollama / LM Studio สำหรับแปลประโยคแบบ 0 Token และตั้งค่า “Windows OCR” ในหมวด “Desktop App” หากเล่นเกมหรืออ่านมังงะบน Windows",
+        body: "เข้าไปที่ “Local Cloud & Zero-Token Mode” เพื่อจัดการแคช พจนานุกรมในเครื่อง หรือเชื่อม Ollama / LM Studio สำหรับแปลประโยคแบบ 0 Token และตั้งค่า “Windows OCR” ในหมวด “Desktop App” สำหรับจับภาพหน้าจอด้วยคีย์ลัด Ctrl+Shift+E (แนะนำมากหากใช้ Cloud AI ค่ายอื่นโดยไม่ได้ใส่ Gemini Key)",
         action: {
           key: "guide.quick-start.action-local-cloud",
           label: "ไปที่ Local Cloud & Zero-Token Mode",
@@ -294,23 +294,23 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
       key: "guide.quick-start.callout-no-key",
       tone: "tip",
       title: "ยังไม่มี API Key ก็เริ่มลองใช้งานบางส่วนได้ทันที",
-      body: "คำศัพท์เดี่ยวในพจนานุกรมชุดเริ่มต้น (572 คำ), แคชคำแปลเดิม, Saved Text และ Flashcards ที่บันทึกไว้ใช้งานได้โดยไม่ต้องใช้ API Key และหากติดตั้ง Ollama / LM Studio ก็สามารถเปิด “เปิดใช้งาน Local AI Mode (Zero-Token)” เพื่อแปลประโยคยาวแบบไม่ใช้ Gemini ได้เช่นกัน",
+      body: "คำศัพท์เดี่ยวในพจนานุกรมชุดเริ่มต้น (572 คำ ที่ผ่านการตรวจทานแล้ว), แคชคำแปลเดิม, Saved Text และ Flashcards ที่บันทึกไว้ใช้งานได้โดยไม่ต้องใช้ API Key และหากติดตั้ง Ollama / LM Studio ก็สามารถเปิด “เปิดใช้งาน Local AI Mode (Zero-Token)” เพื่อแปลประโยคยาวแบบไม่ใช้ Cloud API ได้เช่นกัน",
     },
   },
 
   apiKey: {
     key: "guide.gemini-key.section",
-    heading: "การตั้งค่าและดูแล Gemini API Key",
+    heading: "การตั้งค่า API Key (Gemini & Cloud AI หลายค่าย)",
     intro:
-      "Kotoba ให้ผู้ใช้ใช้ API Key ของตัวเองโดยตรง เพื่อให้คุณควบคุมโควตาและค่าใช้จ่ายเองได้ทั้งหมดโดยไม่ต้องซื้อแพ็กเกจผ่านแอป",
+      "Kotoba รองรับการใช้ API Key ของคุณเอง (BYOK) ทั้งหมด 7 ผู้ให้บริการ ได้แก่ Google Gemini (แนะนำ), OpenAI, OpenRouter, Groq, DeepSeek, Claude (Anthropic) และ Custom (OpenAI-Compatible) เพื่อให้คุณควบคุมโควตา โมเดล และค่าใช้จ่ายเองได้ทั้งหมด",
     steps: [
       {
         key: "guide.gemini-key.step-create",
-        title: "ขั้นที่ 1: สร้างคีย์จาก Google AI Studio",
-        body: "ลงชื่อเข้าใช้บัญชี Google ที่ Google AI Studio แล้วสร้าง API Key สำหรับ Gemini จากนั้นคัดลอกข้อความคีย์เก็บไว้ (ระวังอย่าให้มีช่องว่างติดหัวหรือท้ายข้อความ เพราะ Kotoba จะปฏิเสธคีย์ที่มีช่องว่างหรือยาวเกิน 256 ตัวอักษร)",
+        title: "ขั้นที่ 1: เลือกผู้ให้บริการและสร้าง API Key",
+        body: "ไปที่ Settings → “Gemini API Configuration” แล้วเลือกค่ายที่ต้องการใน “ผู้ให้บริการ Cloud AI หลัก (Active Provider)” จากนั้นกดสร้างคีย์จากผู้ให้บริการ (Google AI Studio สำหรับ Gemini หรือกดปุ่ม “รับ API Key” ในหน้าตั้งค่าของ OpenAI / OpenRouter / Groq / DeepSeek / Claude) แล้วคัดลอกคีย์โดยระวังอย่าให้มีช่องว่างติดหัวหรือท้าย",
         externalLink: {
           key: "guide.gemini-key.link-aistudio",
-          label: "ไปที่ Google AI Studio",
+          label: "ไปที่ Google AI Studio (Gemini)",
           url: "https://aistudio.google.com/apikey",
           note: "เงื่อนไขบัญชีและหน้าตาเว็บอาจเปลี่ยนแปลงตามประกาศล่าสุดของ Google",
           verifyExternal: true,
@@ -319,8 +319,8 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
       },
       {
         key: "guide.gemini-key.step-enter",
-        title: "ขั้นที่ 2: บันทึกหรือเปลี่ยนคีย์ในแอป Desktop",
-        body: "ไปที่ Settings → “Gemini API Configuration” → หัวข้อ “ตั้งค่า Gemini API Key สำหรับโปรแกรมนี้” วางคีย์ลงในช่อง “วาง API Key จาก Google AI Studio” (หากเคยบันทึกไว้แล้วช่องจะขึ้นว่า “ใส่คีย์ใหม่เพื่อแทนที่คีย์เดิม”) แล้วกด “Save”",
+        title: "ขั้นที่ 2: บันทึกคีย์และตั้งค่าโมเดลในแอป Desktop",
+        body: "สำหรับ Gemini: วางคีย์ลงในช่อง “วาง API Key จาก Google AI Studio” (หรือ “ใส่คีย์ใหม่เพื่อแทนที่คีย์เดิม”) ใต้หัวข้อ “ตั้งค่า Gemini API Key สำหรับโปรแกรมนี้” แล้วกด “Save” — สำหรับค่ายอื่น: วางคีย์แล้วกด “Save” จากนั้นเลือกหรือพิมพ์ “Model ID” (กด “โหลดรายชื่อโมเดล” ได้สำหรับค่ายที่รองรับ OpenAI API) และกรณีเลือก “Custom (OpenAI-Compatible)” ให้กรอก “Endpoint Base URL (HTTPS)” ด้วย",
         action: {
           key: "guide.gemini-key.action-open",
           label: "เปิดหน้า Gemini API Configuration",
@@ -328,19 +328,19 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
         },
         screenshot: {
           key: "guide.gemini-key.shot-key-form",
-          caption: "ภาพตัวอย่าง: ปุ่ม Save, Remove และ Recheck ในหน้า Gemini API Configuration",
+          caption: "ภาพตัวอย่าง: ตัวเลือกผู้ให้บริการ Cloud AI, ช่อง Model ID และปุ่ม Save / Remove / Recheck",
         },
       },
       {
         key: "guide.gemini-key.step-verify",
-        title: "ขั้นที่ 3: รอข้อความยืนยันและตรวจการเชื่อมต่อ",
-        body: "หลังบันทึกจะเห็นข้อความ “บันทึก API Key แล้ว” และระบบจะตรวจสถานะอัตโนมัติ หากพร้อมใช้งานจะแสดง “เชื่อมต่อ Gemini API สำเร็จ” คุณสามารถกด “Recheck” ได้ตลอดเวลาเพื่อตรวจซ้ำ",
+        title: "ขั้นที่ 3: รอข้อความยืนยันและทดสอบการเชื่อมต่อ",
+        body: "หลังบันทึก Gemini จะเห็นข้อความ “บันทึก API Key แล้ว” และตรวจสถานะอัตโนมัติจนขึ้น “เชื่อมต่อ Gemini API สำเร็จ” (กด “Recheck” เพื่อตรวจซ้ำได้ตลอด) ส่วนค่าย Cloud AI อื่นจะบันทึกแบบเข้ารหัส DPAPI และสามารถกด “ทดสอบการเชื่อมต่อ” เพื่อตรวจความพร้อมใช้งานทันที",
       },
       {
         key: "guide.gemini-key.step-remove",
         title: "ขั้นที่ 4: วิธีลบคีย์ที่บันทึกไว้",
-        body: "หากต้องการลบคีย์ออกจากเครื่อง กดปุ่ม “Remove” (ปุ่มนี้จะแสดงเฉพาะเมื่อคีย์มาจากแหล่งที่บันทึกผ่านแอป) ระบบจะขึ้น “ลบ API Key ที่บันทึกไว้แล้ว” และรีสตาร์ตเซิร์ฟเวอร์ในเครื่องให้ทันที",
-        tip: "หมายเหตุ: หากเครื่องของคุณตั้งค่าตัวแปรระบบ GEMINI_API_KEY หรือไฟล์ .env.local ไว้ด้วย ระบบอาจยังดึงคีย์จากแหล่งนั้นมาใช้ต่อแม้ลบคีย์ที่บันทึกในแอปแล้ว",
+        body: "หากต้องการลบคีย์ของค่ายใดออกจากเครื่อง ให้เลือกค่ายนั้นแล้วกดปุ่ม “Remove” (แสดงเฉพาะเมื่อคีย์ถูกบันทึกผ่านแอป) ระบบจะขึ้น “ลบ API Key ที่บันทึกไว้แล้ว” (หรือแจ้งลบคีย์ของค่ายนั้นแล้ว) และรีสตาร์ตเซิร์ฟเวอร์ในเครื่องให้ทันที",
+        tip: "หมายเหตุ: หากเครื่องของคุณตั้งค่าตัวแปรระบบหรือไฟล์ .env.local ไว้ด้วย ระบบอาจยังดึงคีย์จากแหล่งนั้นมาใช้ต่อแม้ลบคีย์ที่บันทึกในแอปแล้ว",
       },
     ],
     desktopVsWeb: [
@@ -348,35 +348,55 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
         key: "guide.gemini-key.desktop-mode",
         tone: "info",
         title: "แอป Windows Desktop vs เวอร์ชันเว็บ",
-        body: "แอป Windows Desktop มีช่องกรอกคีย์ในหน้า “Gemini API Configuration” โดยตรง ส่วนเวอร์ชันเว็บไม่มีช่องกรอกคีย์ในเบราว์เซอร์ แต่จะอ่านจากค่า GEMINI_API_KEY ฝั่งเซิร์ฟเวอร์ (เช่นไฟล์ .env.local สำหรับนักพัฒนา) และซ่อนค่าจริงไว้เสมอ",
+        body: "แอป Windows Desktop มีช่องกรอกคีย์แยกแต่ละค่ายในหน้า “Gemini API Configuration” โดยตรง ส่วนเวอร์ชันเว็บไม่มีช่องกรอกคีย์ในเบราว์เซอร์ แต่จะอ่านจากตัวแปรฝั่งเซิร์ฟเวอร์ใน .env.local (GEMINI_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY, GROQ_API_KEY, DEEPSEEK_API_KEY, ANTHROPIC_API_KEY หรือ CUSTOM_AI_API_KEY) และซ่อนค่าจริงไว้เสมอ",
       },
       {
         key: "guide.gemini-key.model-note",
         tone: "info",
-        title: "โมเดล Gemini ที่แอปใช้",
-        body: "Kotoba ใช้โมเดล Gemini ค่าเริ่มต้นของระบบ (gemini-flash-lite-latest หรือค่าที่ตั้งไว้ใน GEMINI_MODEL ฝั่งเซิร์ฟเวอร์) โดยไม่มีปุ่มเปลี่ยนโมเดล Gemini ในหน้า Settings — ตัวเลือก “โมเดลที่ใช้แปล (Model)” ในหน้า Local Cloud ใช้สำหรับ Local AI เท่านั้น",
+        title: "การเลือกโมเดลของแต่ละค่าย",
+        body: "สำหรับ Gemini แอปใช้โมเดลค่าเริ่มต้นของระบบ (gemini-flash-lite-latest หรือค่า GEMINI_MODEL ฝั่งเซิร์ฟเวอร์) ส่วน OpenAI, OpenRouter, Groq, DeepSeek, Claude และ Custom สามารถเลือกจากปุ่มโมเดลแนะนำ กด “โหลดรายชื่อโมเดล” หรือพิมพ์ “Model ID” เองได้ในหน้า “Gemini API Configuration” — ขณะที่ช่อง “โมเดลที่ใช้แปล (Model)” ในหน้า Local Cloud ใช้สำหรับ Local AI เท่านั้น",
+      },
+      {
+        key: "guide.gemini-key.ocr-compat",
+        tone: "warning",
+        title: "หมายเหตุสำคัญเรื่อง OCR เมื่อใช้ค่ายอื่นที่ไม่ใช่ Gemini",
+        body: "ผู้ให้บริการ OpenAI, OpenRouter, Groq, DeepSeek, Claude และ Custom ใช้สำหรับการแปลข้อความและวิเคราะห์คำศัพท์เท่านั้น ส่วนการอ่านข้อความจากภาพ (OCR) ยังใช้ “Windows OCR” (ออฟไลน์ 0 Quota) หรือ “Gemini AI” — หากไม่ได้ใส่ Gemini API Key แอปจะมีปุ่ม “สลับ OCR เป็น Windows OCR” ให้สลับได้ในคลิกเดียว เพื่อจับภาพหน้าจอแล้วส่งแปลด้วยค่าย AI ที่เลือกไว้",
       },
     ],
     safetyNotes: [
       {
         key: "guide.gemini-key.safety-encryption",
         tone: "tip",
-        title: "การเก็บคีย์บน Windows Desktop",
-        body: "คีย์ที่คุณกด Save จะถูกเข้ารหัสผ่าน Windows (Electron safeStorage) ลงในโฟลเดอร์ข้อมูลผู้ใช้ของคุณเท่านั้น และไม่ถูกส่งกลับมาแสดงในหน้าจอ (ช่องกรอกจะซ่อนเป็นจุดรหัสผ่านเสมอ) หากระบบเข้ารหัสไม่พร้อม แอปจะปฏิเสธการบันทึกแทนการเก็บแบบไม่เข้ารหัส",
+        title: "การเก็บคีย์บน Windows Desktop (DPAPI) และความปลอดภัยของ Custom URL",
+        body: "API Key ของทุกค่ายที่คุณกด Save จะถูกเข้ารหัสผ่าน Windows DPAPI (Electron safeStorage) แยกเก็บในโฟลเดอร์ข้อมูลผู้ใช้เท่านั้น (gemini-key.bin และ cloud-ai-keys.bin) ไม่เก็บใน localStorage และไม่ถูกส่งกลับมาแสดงในหน้าจอ นอกจากนี้โหมด “Custom (OpenAI-Compatible)” อนุญาตเฉพาะ URL แบบ https:// สาธารณะเท่านั้น (บล็อก HTTP, localhost และ IP ภายในเครื่องเพื่อป้องกัน SSRF)",
       },
       {
         key: "guide.gemini-key.safety-share",
         tone: "warning",
         title: "ข้อควรระวังเรื่องความปลอดภัย",
-        body: "อย่าแชร์ API Key ให้ผู้อื่น อย่าแคปหน้าจอคีย์ขณะคัดลอกจาก Google AI Studio และหากสงสัยว่าคีย์รั่วไหล ให้รีบเข้าไปยกเลิก (Revoke) และสร้างคีย์ใหม่ที่ Google AI Studio ทันที",
+        body: "อย่าแชร์ API Key ให้ผู้อื่น อย่าแคปหน้าจอคีย์ขณะคัดลอก และหากสงสัยว่าคีย์รั่วไหล ให้รีบเข้าไปยกเลิก (Revoke) และสร้างคีย์ใหม่ที่หน้าผู้ให้บริการทันที",
       },
     ],
     links: [
       {
         key: "guide.gemini-key.link-limits",
-        label: "ดูรายละเอียด Rate Limit และโควตาจาก Google",
+        label: "ดูรายละเอียด Rate Limit และโควตาจาก Google Gemini",
         url: "https://ai.google.dev/gemini-api/docs/rate-limits",
         note: "เงื่อนไขและตัวเลขโควตาอาจเปลี่ยนแปลงตามประกาศล่าสุดของ Google",
+        verifyExternal: true,
+      },
+      {
+        key: "guide.gemini-key.link-openrouter",
+        label: "สร้าง API Key ที่ OpenRouter (รวมหลายค่าย มีโมเดล :free)",
+        url: "https://openrouter.ai/keys",
+        note: "ลิงก์ภายนอก · เงื่อนไขโควตาและโมเดลฟรีอาจเปลี่ยนแปลงตามประกาศของ OpenRouter",
+        verifyExternal: true,
+      },
+      {
+        key: "guide.gemini-key.link-groq",
+        label: "สร้าง API Key ที่ Groq (มี Free Tier ความเร็วสูง)",
+        url: "https://console.groq.com/keys",
+        note: "ลิงก์ภายนอก · เงื่อนไขโควตาฟรีอาจเปลี่ยนแปลงตามประกาศของ Groq",
         verifyExternal: true,
       },
     ],
@@ -386,26 +406,26 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
     key: "guide.zero-token.section",
     heading: "Local Cloud & Zero-Token Mode ทำงานอย่างไร?",
     intro:
-      "หมวด “Local Cloud & Zero-Token Mode” รวมเครื่องมือประหยัดโควตาไว้ 3 ระบบแยกกันในเครื่องของคุณ เพื่อให้แปลได้ไวขึ้นและลดการส่งคำขอไปหา Gemini API โดยไม่จำเป็น",
+      "หมวด “Local Cloud & Zero-Token Mode” รวมเครื่องมือประหยัดโควตาไว้ 3 ระบบแยกกันในเครื่องของคุณ เพื่อให้แปลได้ไวขึ้นและลดการส่งคำขอไปหา Cloud AI (Gemini / OpenAI / OpenRouter / Groq / DeepSeek / Claude / Custom) โดยไม่จำเป็น",
     analogyCallout: {
       key: "guide.zero-token.analogy",
       tone: "tip",
       title: "เปรียบเทียบง่าย ๆ เหมือนโต๊ะทำงานของคุณ",
-      body: "1) แคชคำแปล = สมุดจดที่จดคำแปลเก่าไว้ เปิดดูซ้ำได้ทันที\n2) พจนานุกรมในเครื่อง (Offline) = พจนานุกรมเล่มเล็กบนโต๊ะ เปิดหาคำเดี่ยวและคำผันได้ทันทีโดยไม่พึ่งเน็ตและไม่ใช้การ์ดจอ\n3) Local AI = ผู้ช่วย AI ที่ลงไว้ในคอมคุณเอง (Ollama / LM Studio) ช่วยแปลประโยคใหม่แบบไม่เสียโควตา Gemini แต่ใช้ RAM/GPU เครื่องของคุณ\n4) Gemini API = ผู้เชี่ยวชาญบนคลาวด์ เรียกใช้เมื่อข้อมูลในเครื่องไม่พบหรือเมื่อคุณกดขอแปลละเอียด",
+      body: "1) แคชคำแปล = สมุดจดที่จดคำแปลเก่าไว้ เปิดดูซ้ำได้ทันที (แยกเก็บตามโมเดลและบริบท)\n2) พจนานุกรมในเครื่อง (Offline) = พจนานุกรมเล่มเล็กบนโต๊ะ เปิดหาคำเดี่ยวและคำผันได้ทันทีโดยไม่พึ่งเน็ตและไม่ใช้การ์ดจอ\n3) Local AI = ผู้ช่วย AI ที่ลงไว้ในคอมคุณเอง (Ollama / LM Studio) ช่วยแปลประโยคใหม่แบบไม่เสียโควตาคลาวด์ แต่ใช้ RAM/GPU เครื่องของคุณ\n4) Cloud AI (Gemini หรือค่ายอื่นที่เลือก) = ผู้เชี่ยวชาญบนคลาวด์ เรียกใช้เมื่อข้อมูลในเครื่องไม่พบหรือเมื่อคุณกดขอแปลละเอียด",
     },
     lookupOrder: [
-      "1. Saved Text — ข้อความที่คุณเคยบันทึกไว้เอง (กรณีแปลแบบไม่มีบริบทเพิ่มเติม)",
-      "2. แคชคำแปลบนเครื่อง (IndexedDB) — ข้อความที่เคยแปลมาก่อนแล้ว (แยกรายการตามบริบทและโมเดล)",
-      "3. พจนานุกรมในเครื่อง (Offline) — เปิดดูคำเดี่ยว/คำผัน เมื่อเปิด “เปิดใช้งานพจนานุกรมในเครื่อง” และไม่มีบริบทเพิ่มเติม",
-      "4. Local AI หรือ Gemini API — ใช้เมื่อไม่พบใน 3 ด่านแรก หรือเมื่อคุณกดแปลใหม่/แปลละเอียด",
+      "1. Saved Text — ข้อความที่คุณเคยบันทึกไว้เอง (เมื่อไม่ได้เปิดบริบทต่อเนื่อง)",
+      "2. แคชคำแปลบนเครื่อง (IndexedDB) — ข้อความที่เคยแปลมาก่อนแล้ว (แยกรายการตามบริบทและผู้ให้บริการ/โมเดล)",
+      "3. พจนานุกรมในเครื่อง (Offline) — เปิดดูคำเดี่ยว/คำผัน เมื่อเปิด “เปิดใช้งานพจนานุกรมในเครื่อง” และไม่ได้เปิดบริบทต่อเนื่อง",
+      "4. Local AI หรือ Cloud AI หลัก — ใช้เมื่อไม่พบใน 3 ด่านแรก หรือเมื่อคุณกดแปลใหม่/แปลละเอียด",
     ],
     layers: [
       {
         key: "guide.zero-token.layer-cache",
         order: "ระบบที่ 1",
         name: "แคชคำแปลบนเครื่อง (IndexedDB)",
-        analogy: "จำคำแปลเดิมที่คุณเคยแปลไปแล้ว เพื่อไม่ต้องเสียโควตาซ้ำ",
-        whenUsed: "ทำงานอัตโนมัติเมื่อแปลข้อความเดิมซ้ำ (รวมถึงประโยคยาว)",
+        analogy: "จำคำแปลเดิมที่คุณเคยแปลไปแล้ว (ทั้งจาก Gemini, Cloud AI ค่ายอื่น และ Local AI) เพื่อไม่ต้องเสียโควตาซ้ำ",
+        whenUsed: "ทำงานอัตโนมัติเมื่อแปลข้อความเดิมซ้ำ (รวมถึงประโยคยาวและการวิเคราะห์คำศัพท์)",
         usesGeminiTokens: "ไม่ใช้ (0 Token) เมื่อพบในแคช",
         hardwareNote: "เบามาก ไม่ต้องใช้การ์ดจอ ตั้งขนาดสูงสุดและอายุแคช (TTL) ได้ รวมถึงส่งออก/นำเข้าไฟล์ .json",
         controls: [
@@ -421,40 +441,40 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
         key: "guide.zero-token.layer-dict",
         order: "ระบบที่ 2",
         name: "พจนานุกรมในเครื่อง (Offline)",
-        analogy: "พจนานุกรมศัพท์ญี่ปุ่น/อังกฤษในเครื่องที่รองรับการผันคำ (เช่น 食べた → 食べる)",
-        whenUsed: "เปิดเป็นค่าเริ่มต้น ทำงานกับคำศัพท์เดี่ยวและคำผันเมื่อไม่ได้ใส่บริบทประโยคเพิ่ม",
+        analogy: "พจนานุกรมศัพท์ญี่ปุ่น/อังกฤษในเครื่องที่รองรับการผันคำ (เช่น 食べなかった → 食べる), คำพ้องเสียง (เช่น はし) และคำหลายเสียงอ่าน (เช่น 辛い)",
+        whenUsed: "เปิดเป็นค่าเริ่มต้น ทำงานกับคำศัพท์เดี่ยวและคำผันเมื่อไม่ได้เปิดโหมดบริบทต่อเนื่องที่มีประโยคค้างอยู่",
         usesGeminiTokens: "ไม่ใช้ (0 Token) เมื่อพบคำในชุดพจนานุกรมที่เปิดอยู่",
-        hardwareNote: "ไม่ต้องใช้การ์ดจอ ใช้งานได้บนโน้ตบุ๊กทั่วไป มาพร้อมชุดเริ่มต้น 572 คำในตัว",
+        hardwareNote: "ไม่ต้องใช้การ์ดจอ ใช้งานได้บนโน้ตบุ๊กทั่วไป มาพร้อมชุดเริ่มต้น 572 คำในตัว (ผ่านการตรวจทานแล้ว)",
         controls: [
           "เปิด/ปิดได้ตลอดเวลาที่สวิตช์ “เปิดใช้งานพจนานุกรมในเครื่อง” (การปิดพจนานุกรมไม่กระทบแคชคำแปล)",
-          "กด “จัดการชุดพจนานุกรม” เพื่อเปิด/ปิด ลบ หรือกด “กู้คืนชุดเริ่มต้น”",
+          "กด “จัดการชุดพจนานุกรม” เพื่อเปิด/ปิด ลบ กด “กู้คืนชุดเริ่มต้น” หรือใช้ช่อง “ทดสอบค้นหาแบบออฟไลน์ (0 Token)”",
           "กด “นำเข้า Pack (.json)” เพื่อเพิ่มชุดคำศัพท์รูปแบบ kotoba-dictionary-pack เวอร์ชัน 1 (รองรับสูงสุด 25 MB / 50,000 คำต่อไฟล์; ชุดเริ่มต้นมี priority 0 และชุดนำเข้ามีค่าเริ่มต้น priority 100)",
         ],
         limitations: [
           "แปลประโยคยาว อ่านภาพ OCR หรือวิเคราะห์บริบทซับซ้อนไม่ได้",
-          "ป้าย “จากพจนานุกรมในเครื่อง (0 Token)” บอกแหล่งที่มาเท่านั้น ไม่ได้รับรองว่าทุกชุดนำเข้าผ่านการตรวจทานแล้ว — ในตัวจัดการจะแสดงจำนวน “AI ยังไม่ตรวจ” ให้เห็นชัด",
-          "คำที่ค้นจากเสียงอ่าน (ฮิรางานะ) อาจมีคำพ้องเสียงหลายความหมาย หากไม่ตรงบริบทให้กด “แปลละเอียดด้วย AI”",
+          "ป้าย “จากพจนานุกรมในเครื่อง (0 Token)” บอกแหล่งที่มาเท่านั้น ไม่ได้รับรองว่าชุดนำเข้าทุกชุดผ่านการตรวจทานแล้ว — ในตัวจัดการจะแสดงป้าย “AI ยังไม่ตรวจ” ให้เห็นชัดหากชุดนำเข้ายังไม่ผ่านการตรวจ",
+          "คำที่ค้นจากเสียงอ่าน (ฮิรางานะ) หรือคันจิหลายเสียงอ่านอาจมีหลายความหมาย หากต้องการความหมายตรงบริบทให้กด “แปลละเอียดด้วย AI”",
         ],
       },
       {
         key: "guide.zero-token.layer-local-ai",
         order: "ระบบที่ 3",
         name: "Local AI Engine (Ollama / LM Studio)",
-        analogy: "ให้คอมพิวเตอร์ของคุณรันโมเดล AI แปลประโยคยาวเองโดยไม่ส่งไป Google",
+        analogy: "ให้คอมพิวเตอร์ของคุณรันโมเดล AI แปลประโยคยาวและวิเคราะห์คำศัพท์เองโดยไม่ส่งไปคลาวด์",
         whenUsed: "ปิดเป็นค่าเริ่มต้น (Opt-in) ต้องติดตั้งและเปิด Ollama หรือ LM Studio แยกต่างหากก่อน",
         usesGeminiTokens: "ไม่ใช้ (0 Token) เมื่อแปลผ่าน Local AI สำเร็จ",
-        hardwareNote: "ต้องใช้ RAM และแนะนำให้มีการ์ดจอ (GPU) ที่เหมาะสมกับขนาดโมเดล — เปิดครั้งแรกจะมีหน้าต่างแนะนำสเปก 3 ระดับ",
+        hardwareNote: "ต้องใช้ RAM และแนะนำให้มีการ์ดจอ (GPU) ตามขนาดโมเดล — กด “ดูสเปกคอมที่แนะนำ (3 ระดับ)” เพื่อเทียบสเปกได้ตลอด (บน Desktop จะตรวจ RAM และจำนวนคอร์ CPU ให้ดูด้วย)",
         controls: [
           "เปิดที่สวิตช์ “เปิดใช้งาน Local AI Mode (Zero-Token)” แล้วเลือก Preset (Ollama 11434 / LM Studio 1234 / Custom Localhost)",
           "รองรับเฉพาะที่อยู่ในเครื่อง (http://127.0.0.1:<port> หรือ http://localhost:<port>) เท่านั้นเพื่อความปลอดภัย",
           "กด “ทดสอบการเชื่อมต่อ & โหลดรายชื่อโมเดล” แล้วเลือกโมเดลในช่อง “โมเดลที่ใช้แปล (Model)”",
-          "สวิตช์ “สลับไปใช้ Gemini API อัตโนมัติเมื่อ Local AI ไม่ตอบสนอง” ปิดเป็นค่าเริ่มต้น เพื่อกันไม่ให้เสียโควตา Gemini โดยไม่รู้ตัว",
-          "หลังแปลด้วย Local AI ยังสามารถกด “แปลละเอียดด้วย Gemini AI” หรือเมื่อ Local AI ขัดข้องกด “ลองแปลด้วย Gemini AI แทน” ได้เองทีละครั้ง",
+          "สวิตช์ “สลับไปใช้ Gemini API อัตโนมัติเมื่อ Local AI ไม่ตอบสนอง” ปิดเป็นค่าเริ่มต้น เพื่อกันไม่ให้เสียโควตาคลาวด์โดยไม่รู้ตัว (หากเปิดไว้ ระบบจะสลับไปใช้ผู้ให้บริการ Cloud AI หลักที่คุณเลือกอยู่)",
+          "หลังแปลด้วย Local AI ยังสามารถกด “แปลละเอียดด้วย Gemini AI” หรือเมื่อ Local AI ขัดข้องกด “ลองแปลด้วย Gemini AI แทน” / “ลองวิเคราะห์ด้วย Gemini AI แทน” ได้เองทีละครั้ง",
         ],
         limitations: [
           "ความเร็วและคุณภาพคำแปลขึ้นอยู่กับสเปกคอมและขนาดโมเดลที่เลือก (การเรียกครั้งแรกหลังเปิดเครื่องอาจใช้เวลาโหลดโมเดลเข้าหน่วยความจำนานกว่าปกติ)",
-          "หากไม่ได้เปิด Ollama / LM Studio หรือยังไม่ได้เลือกโมเดล ระบบจะแจ้งเตือนแทนการแอบใช้ Gemini (เว้นแต่คุณจะเปิดสวิตช์สลับอัตโนมัติเอง)",
-          "การแปลภาพ OCR ยังใช้ Windows OCR หรือ Gemini OCR ตามการตั้งค่าใน Desktop App",
+          "หากไม่ได้เปิด Ollama / LM Studio หรือยังไม่ได้เลือกโมเดล ระบบจะแจ้งเตือนแทนการแอบใช้ Cloud AI (เว้นแต่คุณจะเปิดสวิตช์สลับอัตโนมัติเอง)",
+          "การอ่านภาพ OCR ยังใช้ Windows OCR หรือ Gemini OCR ตามการตั้งค่าใน Desktop App",
         ],
       },
     ],
@@ -462,29 +482,29 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
       {
         key: "guide.zero-token.matrix-word",
         feature: "แปลคำศัพท์เดี่ยว / คำผัน",
-        needsKey: "เฉพาะกรณีส่งไป Gemini",
-        usesTokens: "0 Token ถ้าพบในเครื่อง / ใช้เมื่อส่ง Gemini",
+        needsKey: "เฉพาะกรณีส่งไป Cloud AI",
+        usesTokens: "0 Token ถ้าพบในเครื่อง / ใช้เมื่อส่ง Cloud AI",
         offlineSupport: "ได้ (พจนานุกรม / แคช / Local AI)",
       },
       {
         key: "guide.zero-token.matrix-sentence",
         feature: "แปลประโยคยาว",
-        needsKey: "เฉพาะกรณีส่งไป Gemini",
+        needsKey: "เฉพาะกรณีส่งไป Cloud AI",
         usesTokens: "0 Token ถ้าพบในแคชหรือใช้ Local AI",
         offlineSupport: "ได้ (แคชเดิม หรือ Local AI)",
       },
       {
         key: "guide.zero-token.matrix-vocab",
-        feature: "วิเคราะห์คำศัพท์ละเอียด",
-        needsKey: "เฉพาะกรณีส่งไป Gemini",
+        feature: "วิเคราะห์คำศัพท์และไวยากรณ์เชิงลึก",
+        needsKey: "เฉพาะกรณีส่งไป Cloud AI",
         usesTokens: "0 Token ถ้าพบในแคชหรือใช้ Local AI",
         offlineSupport: "ได้ (แคชเดิม หรือ Local AI)",
       },
       {
         key: "guide.zero-token.matrix-ocr",
         feature: "Text Extractor (อ่านข้อความจากภาพ/จอ)",
-        needsKey: "เฉพาะ Gemini OCR",
-        usesTokens: "Windows OCR = 0 Token / Gemini OCR = ใช้ Token",
+        needsKey: "เฉพาะ Gemini OCR (ไม่ใช้ค่าย Cloud อื่น)",
+        usesTokens: "Windows OCR หรือแคชภาพซ้ำ = 0 Token / Gemini OCR = ใช้ Token",
         offlineSupport: "Windows OCR ออฟไลน์ได้ (ต้องมีชุดภาษา Windows)",
       },
       {
@@ -535,27 +555,27 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
     key: "guide.quota-errors.section",
     heading: "เข้าใจ Token โควตา และข้อความ Error",
     intro:
-      "เมื่อเรียก Gemini API ระบบของ Google จะนับปริมาณการใช้งานเป็น “คำขอ (Request)” และ “Token” (หน่วยย่อยของข้อความและภาพ) ด้านล่างคือคำอธิบายแบบเข้าใจง่ายพร้อมวิธีแก้เมื่อเจอข้อความแจ้งเตือน",
+      "เมื่อเรียก Cloud AI (ทั้ง Gemini และค่ายอื่นอย่าง OpenAI, OpenRouter, Groq, DeepSeek, Claude) ผู้ให้บริการจะนับการใช้งานเป็น “คำขอ (Request)” และ “Token” ด้านล่างคือคำอธิบายแบบเข้าใจง่ายพร้อมตารางข้อความแจ้งเตือนจริงจากระบบ",
     concepts: [
       {
         key: "guide.quota-errors.concept-token",
         tone: "info",
         title: "Token กับโควตาคืออะไร?",
-        body: "คิดง่าย ๆ ว่า Token คือชิ้นส่วนข้อความ (คำสั้น ๆ ใช้ไม่กี่ Token ส่วนประโยคยาวหรือภาพ OCR จะใช้มากขึ้น) โดย Google มีเพดานทั้งแบบ “ต่อนาที (Rate Limit / RPM)” และ “ต่อวัน (Daily Quota / RPD)” ซึ่งตัวเลขและเงื่อนไขอาจเปลี่ยนแปลงตามประกาศล่าสุดของ Google",
+        body: "คิดง่าย ๆ ว่า Token คือชิ้นส่วนข้อความ (คำสั้น ๆ ใช้ไม่กี่ Token ส่วนประโยคยาวหรือภาพ OCR จะใช้มากขึ้น) ผู้ให้บริการแต่ละค่ายมีเพดานต่อนาที (RPM), ต่อวัน (RPD) หรือเครดิตเติมเงินต่างกัน ซึ่งตัวเลขและเงื่อนไขอาจเปลี่ยนแปลงตามประกาศล่าสุดของแต่ละค่าย",
         verifyExternal: true,
       },
       {
         key: "guide.quota-errors.concept-save-quota",
         tone: "tip",
         title: "วิธีประหยัดโควตาให้ใช้ได้นานที่สุด",
-        body: "1) เปิด “เปิดใช้งานพจนานุกรมในเครื่อง” ไว้เสมอสำหรับคำเดี่ยว\n2) ไม่ล้างแคชคำแปลโดยไม่จำเป็น\n3) บน Windows ตั้ง OCR Engine เป็น “Windows OCR” หรือ “Auto (Hybrid)” พร้อมลงชุดภาษาญี่ปุ่น\n4) หากคอมไหว เปิด Local AI สำหรับประโยคยาว",
+        body: "1) เปิด “เปิดใช้งานพจนานุกรมในเครื่อง” ไว้เสมอ และปิด “บริบทต่อเนื่อง” เมื่อแปลคำเดี่ยว\n2) ไม่ล้างแคชคำแปลและแคชภาพ OCR โดยไม่จำเป็น\n3) บน Windows ตั้ง OCR Engine เป็น “Windows OCR” หรือ “Auto (Hybrid)” พร้อมลงชุดภาษาญี่ปุ่น\n4) หากโควตา Gemini เต็ม สามารถสลับไปใช้ OpenRouter (:free) / Groq หรือ Local AI (Ollama / LM Studio) ได้ทันที",
       },
     ],
     desktopEnvHint: {
       key: "guide.quota-errors.desktop-env-hint",
       tone: "warning",
       title: "หมายเหตุสำหรับผู้ใช้แอป Desktop",
-      body: "ข้อความแจ้งเตือนบางข้อจากระบบยังกล่าวถึงไฟล์ “.env.local” ซึ่งเป็นข้อความกลางของเซิร์ฟเวอร์ — หากคุณใช้แอป Windows Desktop ไม่ต้องสร้างไฟล์ .env.local ให้เข้าไปแก้คีย์ที่ Settings → “Gemini API Configuration” แทนได้เลย",
+      body: "ข้อความแจ้งเตือนบางข้อจากฝั่งเซิร์ฟเวอร์ยังกล่าวถึงไฟล์ “.env.local” ซึ่งเป็นข้อความกลางของโหมดนักพัฒนา — หากคุณใช้แอป Windows Desktop ไม่ต้องสร้างไฟล์ .env.local ให้เข้าไปตั้งค่าคีย์ที่ Settings → “Gemini API Configuration” แทนได้เลย",
     },
     errors: [
       {
@@ -608,8 +628,8 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
         cause: "โควตาประจำวันหมดแล้ว",
         exactMessage: "โควตาการใช้งาน Gemini API ประจำวันหมดแล้ว กรุณารอรีเซ็ตโควตาหรือตรวจสอบแผนการใช้งาน",
         meaning: "ใช้ครบจำนวนคำขอประจำวันของแผนปัจจุบันแล้ว",
-        action: "รอให้โควตารีเซ็ตในวันถัดไป ตรวจแผนใน Google AI Studio หรือสลับไปใช้พจนานุกรมในเครื่อง / Local AI แทนชั่วคราว",
-        targetCategory: "local-cloud",
+        action: "รอให้โควตารีเซ็ตในวันถัดไป สลับไปใช้ Cloud AI ค่ายอื่น (เช่น OpenRouter / Groq) หรือใช้พจนานุกรมในเครื่อง / Local AI แทนชั่วคราว",
+        targetCategory: "gemini",
       },
       {
         key: "guide.err.zero-quota",
@@ -617,7 +637,7 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
         cause: "โควตาของโปรเจกต์/โมเดลเป็น 0",
         exactMessage: "โควตาการใช้งาน Gemini API สำหรับโปรเจกต์หรือโมเดลนี้มีค่าเป็น 0 ไม่สามารถส่งคำขอได้",
         meaning: "โปรเจกต์หรือพื้นที่ใช้งานของคุณไม่ได้รับโควตาสำหรับโมเดลนี้",
-        action: "ตรวจสอบสถานะโปรเจกต์และโควตาใน Google AI Studio (เงื่อนไขสิทธิ์อาจเปลี่ยนตามนโยบายล่าสุดของ Google)",
+        action: "ตรวจสอบสถานะโปรเจกต์และโควตาใน Google AI Studio หรือสลับไปใช้ผู้ให้บริการ Cloud AI ค่ายอื่น",
         targetCategory: "gemini",
       },
       {
@@ -642,7 +662,7 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
         cause: "เนื้อหาถูกจำกัดโดยนโยบายความปลอดภัย",
         exactMessage: "เนื้อหาไม่สามารถประมวลผลได้เนื่องจากถูกจำกัดโดยนโยบายความปลอดภัยของ Gemini",
         meaning: "ข้อความหรือภาพบางส่วนไปตรงกับตัวกรองความปลอดภัยของ Gemini",
-        action: "ลองตัดแปลเฉพาะคำหรือประโยคสั้น ๆ หรือใช้พจนานุกรมในเครื่อง / Local AI แทน",
+        action: "ลองตัดแปลเฉพาะคำหรือประโยคสั้น ๆ หรือใช้พจนานุกรมในเครื่อง / Local AI / ค่าย Cloud AI อื่นแทน",
         targetCategory: "local-cloud",
       },
       {
@@ -711,6 +731,105 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
         action: "ลองกดแปลอีกครั้ง หากเป็นซ้ำกับประโยคเดิมให้ลองตัดประโยคให้สั้นลง",
       },
       {
+        key: "guide.err.cloud-missing-key",
+        group: "cloud-ai",
+        cause: "ยังไม่ได้ใส่ API Key ของ Cloud AI ค่ายที่เลือก",
+        exactMessage:
+          "ยังไม่ได้ตั้งค่า API Key สำหรับผู้ให้บริการ AI ที่เลือก กรุณาใส่คีย์ในหน้า Settings ก่อนใช้งาน",
+        meaning: "เลือกผู้ให้บริการค่ายอื่น (เช่น OpenAI, OpenRouter, Groq, DeepSeek, Claude, Custom) แต่ยังไม่ได้บันทึกคีย์ของค่ายนั้น",
+        action: "ไปที่ “Gemini API Configuration” เลือกค่ายดังกล่าว วาง API Key แล้วกด “Save”",
+        targetCategory: "gemini",
+      },
+      {
+        key: "guide.err.cloud-invalid-key",
+        group: "cloud-ai",
+        cause: "API Key ของ Cloud AI ไม่ถูกต้อง",
+        exactMessage:
+          "API Key ของผู้ให้บริการ AI ไม่ถูกต้องหรือไม่มีสิทธิ์ใช้งาน กรุณาตรวจสอบคีย์ในหน้า Settings",
+        meaning: "คีย์ของค่ายที่เลือกผิด คัดลอกไม่ครบ หมดอายุ หรือไม่มีสิทธิ์เข้าถึง API",
+        action: "สร้างหรือคัดลอกคีย์ใหม่จากหน้าผู้ให้บริการ แล้วแทนที่ใน “Gemini API Configuration” จากนั้นกด “ทดสอบการเชื่อมต่อ”",
+        targetCategory: "gemini",
+      },
+      {
+        key: "guide.err.cloud-quota",
+        group: "cloud-ai",
+        cause: "เครดิตหรือโควตา Cloud AI เต็ม",
+        exactMessage:
+          "เครดิตหรือโควตาของผู้ให้บริการ AI เต็มชั่วคราว กรุณารอสักครู่หรือสลับผู้ให้บริการ (พจนานุกรมในเครื่องยังใช้งานได้)",
+        meaning: "ติด Rate Limit (HTTP 429) หรือเครดิตในบัญชีผู้ให้บริการหมด (HTTP 402)",
+        action: "รอสักครู่ เติมเครดิต/ตรวจสอบโควตากับผู้ให้บริการ หรือสลับไปใช้ค่ายอื่น / Local AI แทน",
+        targetCategory: "gemini",
+      },
+      {
+        key: "guide.err.cloud-model-not-found",
+        group: "cloud-ai",
+        cause: "ไม่พบโมเดลในบัญชีผู้ให้บริการ Cloud AI",
+        exactMessage:
+          "ไม่พบโมเดลที่ระบุในบัญชีผู้ให้บริการนี้ กรุณาตรวจสอบชื่อโมเดลหรือกดโหลดรายชื่อโมเดลในหน้า Settings",
+        meaning: "ชื่อ Model ID พิมพ์ผิด ถูกถอดออก หรือบัญชีของคุณไม่มีสิทธิ์ใช้โมเดลนั้น",
+        action: "ไปที่ “Gemini API Configuration” กด “โหลดรายชื่อโมเดล” หรือเลือกจากปุ่มโมเดลแนะนำ",
+        targetCategory: "gemini",
+      },
+      {
+        key: "guide.err.cloud-missing-model",
+        group: "cloud-ai",
+        cause: "ยังไม่ได้ระบุชื่อโมเดลของ Cloud AI",
+        exactMessage:
+          "ยังไม่ได้ระบุชื่อโมเดลสำหรับผู้ให้บริการ Cloud AI ที่เลือก กรุณาตั้งค่าในหน้า Settings",
+        meaning: "ช่อง “Model ID” ของผู้ให้บริการที่เลือกยังว่างอยู่ (พบบ่อยเมื่อเลือก Custom)",
+        action: "ไปที่ “Gemini API Configuration” พิมพ์หรือเลือกชื่อ Model ID ก่อนเริ่มแปล",
+        targetCategory: "gemini",
+      },
+      {
+        key: "guide.err.cloud-invalid-url",
+        group: "cloud-ai",
+        cause: "Base URL ของ Custom AI ไม่ถูกต้อง",
+        exactMessage:
+          "Base URL ของผู้ให้บริการ AI ไม่ถูกต้อง (รองรับเฉพาะ https:// สาธารณะ ไม่อนุญาต HTTP หรือ IP ภายในเครื่อง)",
+        meaning: "URL ที่กรอกใน Custom AI ไม่ใช่ https:// สาธารณะ หรือชี้ไปที่ localhost / IP ภายใน",
+        action: "กรอก Endpoint Base URL ที่ขึ้นต้นด้วย https:// (หากต้องการใช้เซิร์ฟเวอร์ในเครื่อง ให้ตั้งค่าใน Local AI แทน)",
+        targetCategory: "gemini",
+      },
+      {
+        key: "guide.err.cloud-missing-base-url",
+        group: "cloud-ai",
+        cause: "ยังไม่ได้ระบุ Base URL ของ Custom AI",
+        exactMessage:
+          "ยังไม่ได้ระบุ Base URL (https://...) สำหรับ Custom AI ในหน้า Settings",
+        meaning: "เลือกผู้ให้บริการ “Custom (OpenAI-Compatible)” แต่ช่อง Endpoint Base URL ยังว่างอยู่",
+        action: "ไปที่ “Gemini API Configuration” แล้วกรอก Endpoint Base URL (เช่น https://api.example.com/v1)",
+        targetCategory: "gemini",
+      },
+      {
+        key: "guide.err.cloud-timeout",
+        group: "cloud-ai",
+        cause: "ผู้ให้บริการ Cloud AI ตอบสนองช้าเกินกำหนด",
+        exactMessage: "ผู้ให้บริการ AI ตอบสนองช้าเกินกำหนด กรุณาลองใหม่อีกครั้ง",
+        meaning: "เซิร์ฟเวอร์ปลายทางตอบกลับเกินเวลาที่กำหนด (60 วินาทีสำหรับการแปล)",
+        action: "ลองกดแปลใหม่ หรือเปลี่ยนไปใช้โมเดลที่ตอบเร็วกว่า",
+        targetCategory: "gemini",
+      },
+      {
+        key: "guide.err.cloud-upstream",
+        group: "cloud-ai",
+        cause: "ติดต่อเซิร์ฟเวอร์ Cloud AI ไม่ได้ชั่วคราว",
+        exactMessage:
+          "ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ผู้ให้บริการ AI ได้ชั่วคราว กรุณาตรวจสอบอินเทอร์เน็ตหรือ Base URL",
+        meaning: "เครือข่ายขัดข้อง เซิร์ฟเวอร์ค่ายนั้นล่มชั่วคราว หรือ Base URL ของ Custom ไม่ถูกต้อง",
+        action: "เช็กอินเทอร์เน็ตและกด “ทดสอบการเชื่อมต่อ” ในหน้าตั้งค่าอีกครั้ง",
+        targetCategory: "gemini",
+      },
+      {
+        key: "guide.err.cloud-bad-json",
+        group: "cloud-ai",
+        cause: "โมเดล Cloud AI ตอบไม่ตรงรูปแบบ JSON",
+        exactMessage:
+          "โมเดลตอบกลับไม่ตรงรูปแบบ JSON ที่รองรับ แนะนำให้ลองเปลี่ยนโมเดลหรือใช้ Gemini AI",
+        meaning: "โมเดลปลายทางตอบข้อความนอกโครงสร้าง JSON ที่แอปต้องการ",
+        action: "ลองกดแปลอีกครั้ง หรือเปลี่ยนไปใช้โมเดลที่แนะนำ (เช่น gpt-4o-mini, llama-3.3-70b, claude-3-5-haiku-latest หรือ Gemini)",
+        targetCategory: "gemini",
+      },
+      {
         key: "guide.err.client-offline",
         group: "client",
         cause: "เชื่อมต่อเซิร์ฟเวอร์ AI ไม่ได้ (ออฟไลน์)",
@@ -741,6 +860,36 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
         targetCategory: "local-cloud",
       },
       {
+        key: "guide.err.local-ai-model-not-found",
+        group: "local-ai",
+        cause: "ไม่พบโมเดลที่เลือกใน Ollama / LM Studio",
+        exactMessage:
+          "ไม่พบโมเดลที่เลือกใน Ollama / LM Studio กรุณากดโหลดรายชื่อโมเดลใหม่ในหน้า Settings",
+        meaning: "โมเดลที่เคยบันทึกไว้อาจถูกลบ เปลี่ยนชื่อ หรือยังไม่ได้โหลดใน LM Studio / Ollama",
+        action: "ไปที่ “Local Cloud & Zero-Token Mode” แล้วกด “ทดสอบการเชื่อมต่อ & โหลดรายชื่อโมเดล” เพื่อเลือกโมเดลที่มีอยู่จริง",
+        targetCategory: "local-cloud",
+      },
+      {
+        key: "guide.err.local-ai-missing-model",
+        group: "local-ai",
+        cause: "เปิด Local AI แต่ยังไม่ได้เลือกโมเดล",
+        exactMessage:
+          "เปิดใช้งาน Local AI Mode อยู่ แต่ยังไม่ได้เลือกโมเดลในหน้า Settings กรุณาเลือกโมเดลก่อน หรือกดลองใช้ Gemini AI แทน",
+        meaning: "สวิตช์ Local AI เปิดอยู่แต่ช่อง “โมเดลที่ใช้แปล (Model)” ยังว่างอยู่",
+        action: "ไปที่ “Local Cloud & Zero-Token Mode” กด “ทดสอบการเชื่อมต่อ & โหลดรายชื่อโมเดล” แล้วเลือกโมเดล",
+        targetCategory: "local-cloud",
+      },
+      {
+        key: "guide.err.local-ai-invalid-url",
+        group: "local-ai",
+        cause: "URL ของ Local AI ไม่ใช่ที่อยู่ในเครื่อง",
+        exactMessage:
+          "URL ของ Local AI ไม่ถูกต้อง (รองรับเฉพาะ http://127.0.0.1:<port> หรือ http://localhost:<port> เท่านั้น)",
+        meaning: "ช่อง URL ของ Local AI มีรูปแบบไม่ถูกต้องหรือชี้ไปที่เซิร์ฟเวอร์ภายนอก",
+        action: "เลือก Preset Ollama (11434) / LM Studio (1234) หรือกรอก http://127.0.0.1:<port> (หากใช้เซิร์ฟเวอร์คลาวด์ HTTPS ให้ใช้ Custom ในหมวด API Configuration)",
+        targetCategory: "local-cloud",
+      },
+      {
         key: "guide.err.local-ai-bad-json",
         group: "local-ai",
         cause: "โมเดลในเครื่องตอบรูปแบบไม่ตรง",
@@ -765,18 +914,19 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
   features: {
     key: "guide.features.section",
     heading: "คู่มือใช้งานแต่ละฟีเจอร์ใน Kotoba",
-    intro: "สรุปวิธีใช้งานหน้าหลักต่าง ๆ ที่มีพร้อมใช้งานจริงในแอปตอนนี้",
+    intro: "สรุปวิธีใช้งานหน้าหลักและการตั้งค่าต่าง ๆ ที่มีพร้อมใช้งานจริงในแอปตอนนี้",
     items: [
       {
         key: "guide.features.translation",
         title: "Translation (แปลข้อความ & วิเคราะห์คำศัพท์)",
-        subtitle: "แปลคำเดี่ยว ประโยคยาว และเจาะลึกคำศัพท์ญี่ปุ่น/อังกฤษเป็นไทย",
+        subtitle: "แปลคำเดี่ยว ประโยคยาว และเจาะลึกคำศัพท์/ไวยากรณ์ญี่ปุ่นและอังกฤษเป็นไทย",
         bullets: [
-          "ระบบจะค้นหาจาก Saved Text → แคชในเครื่อง → พจนานุกรมในเครื่องก่อนเสมอเพื่อประหยัดโควตา",
-          "เมื่อเจอคำในพจนานุกรมจะขึ้นป้าย “จากพจนานุกรมในเครื่อง (0 Token)” หากอยากได้คำอธิบายเชิงลึก กด “แปลละเอียดด้วย AI”",
-          "หากเปิด Local AI และต้องการให้ Gemini ช่วยเช็กซ้ำ สามารถกด “แปลละเอียดด้วย Gemini AI” ได้ในคลิกเดียว",
+          "กด Enter เพื่อแปลทันที และ Shift+Enter เพื่อขึ้นบรรทัดใหม่ (รองรับ IME ภาษาญี่ปุ่น) หรือลากคลุมเฉพาะคำที่ต้องการแล้วกดแปลเพื่อแปลเฉพาะส่วนที่เลือก",
+          "ระบบค้นหาจาก Saved Text → แคชในเครื่อง → พจนานุกรมในเครื่องก่อนเสมอ (0 Token) เมื่อพบคำในพจนานุกรมจะขึ้นป้าย “จากพจนานุกรมในเครื่อง (0 Token)” และกด “แปลละเอียดด้วย AI” เพิ่มได้",
+          "โหมด “บริบทต่อเนื่อง (0/3)” ปิดเป็นค่าเริ่มต้นเพื่อให้คำเดี่ยวค้นจากพจนานุกรมได้ทันที เปิดเมื่อต้องการให้ AI จำบทสนทนาก่อนหน้าสูงสุด 3 ประโยค (กด “ล้างบริบท” ได้ทุกเมื่อ)",
+          "รองรับการแปลและ “วิเคราะห์คำศัพท์และไวยากรณ์เชิงลึก” ผ่านทั้ง Local AI, Gemini และผู้ให้บริการ Cloud AI ค่ายอื่น (OpenAI, OpenRouter, Groq, DeepSeek, Claude, Custom) พร้อมปุ่ม “แปลละเอียดด้วย Gemini AI” เมื่อใช้ Local AI",
         ],
-        offlineNote: "ออฟไลน์ได้สำหรับคำในพจนานุกรม แคชเดิม หรือเมื่อเชื่อม Local AI สำเร็จ",
+        offlineNote: "ออฟไลน์ได้สำหรับคำในพจนานุกรม แคชเดิม Saved Text หรือเมื่อเชื่อม Local AI สำเร็จ",
         action: {
           key: "guide.features.action-translation-local",
           label: "ตั้งค่าโหมด Zero-Token",
@@ -785,15 +935,15 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
       },
       {
         key: "guide.features.ocr",
-        title: "Text Extractor (OCR จับภาพเกม / มังงะ / รูปภาพ)",
-        subtitle: "อ่านตัวอักษรจากภาพหรือลากครอบหน้าจอ แก้ไขข้อความ แล้วส่งแปลได้ทันที",
+        title: "Text Extractor / OCR (จับภาพเกม / มังงะ / รูปภาพ)",
+        subtitle: "ลากครอบหน้าจอแบบ PowerToys หรืออัปโหลดรูป แก้ไขข้อความ แล้วแปลได้ทันทีในหน้าเดียว",
         bullets: [
-          "อัปโหลดรูปภาพ หรือใช้ปุ่มจับภาพหน้าจอ (บน Windows Desktop รองรับคีย์ลัดจับภาพจากหน้าต่างเกม/มังงะได้ทันที ส่วนบนเว็บขึ้นอยู่กับสิทธิ์ Screen Capture ของเบราว์เซอร์)",
-          "เลือก OCR Engine ได้ 3 แบบในหมวด “Desktop App”: “Gemini AI” (แม่นยำสูงสุด), “Auto (Hybrid)” (Windows OCR ก่อนแล้วค่อยสลับไป Gemini) และ “Windows OCR” (0 Quota)",
-          "หากต้องการให้ “Windows OCR” อ่านภาษาญี่ปุ่นได้ ให้ติดตั้งชุดภาษาญี่ปุ่นที่ Windows Settings → Time & language → Language & region → Add Japanese",
-          "หมายเหตุ: การอ่านข้อความด้วย Windows OCR ออฟไลน์ได้ แต่ตอนแปลประโยคที่อ่านมาจะยังต้องใช้แคช พจนานุกรม Local AI หรือ Gemini API",
+          "มี 3 โหมด: Screen Region Capture (กด Ctrl+Shift+E จากแอปใดก็ได้บน Windows Desktop), Upload Image (JPG/PNG/WEBP สูงสุด 8MB) และ Manual Text Extractor พร้อมระบบกันภาพพื้นหลังเรียบ (Blank Guard) ไม่ให้เสียโควตาเปล่า",
+          "เลือก OCR Engine ได้ 3 แบบในหมวด “Desktop App”: “Auto (Hybrid)” (ค่าเริ่มต้น: Windows OCR 0 Quota ก่อนแล้วค่อยสลับไป Gemini อัตโนมัติ), “Windows OCR” (0 Quota เท่านั้น) และ “Gemini AI” (แม่นยำสูงสุด)",
+          "บน Desktop มีแคชภาพ OCR ในเครื่อง (ขึ้นป้าย “จากแคช (0 Token)” เมื่อจับภาพเดิมซ้ำ) และมีปุ่ม “อ่านใหม่ด้วย AI (Gemini)” ในคลิกเดียวหาก Windows OCR อ่านเพี้ยน",
+          "สามารถกดแปลตรงจากหน้า Text Extractor ได้ทันที โดยใช้ระบบค้นหาในเครื่อง (Saved Text → แคช → พจนานุกรม) และผู้ให้บริการ Local AI / Cloud AI ที่เลือกไว้ หากใช้ Cloud AI ค่ายอื่นโดยไม่มี Gemini Key ให้ตั้ง OCR เป็น “Windows OCR” พร้อมติดตั้งชุดภาษาญี่ปุ่น (Windows Settings → Time & language → Language & region → Add Japanese)",
         ],
-        offlineNote: "Windows OCR ทำงานออฟไลน์และไม่ใช้ Token เมื่อเครื่องมีชุดภาษาที่ต้องการ",
+        offlineNote: "Windows OCR และแคชภาพ OCR ทำงานออฟไลน์และไม่ใช้ Token เมื่อเครื่องมีชุดภาษาที่ต้องการ",
         action: {
           key: "guide.features.action-ocr-desktop",
           label: "ไปที่ Desktop App (ตั้งค่า OCR)",
@@ -807,13 +957,31 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
       {
         key: "guide.features.saved-flashcards",
         title: "Saved Text & Flashcards (คลังข้อความและบัตรคำทบทวน)",
-        subtitle: "เก็บบทสนทนาหรือคำศัพท์ที่ชอบไว้ทบทวนเองแบบออฟไลน์",
+        subtitle: "เก็บบทสนทนาหรือคำศัพท์ที่ชอบไว้ค้นหา แก้ไข วิเคราะห์เชิงลึก และทบทวนแบบออฟไลน์",
         bullets: [
-          "กดบันทึกจากผลคำแปลเพื่อเก็บเข้าหน้า Saved Text และสร้างบัตรคำไว้ทบทวนในหน้า Flashcards",
-          "ในหน้า Flashcards สามารถพลิกดูคำตอบและทำเครื่องหมายความจำได้โดยไม่ต้องต่อเน็ต",
+          "กด “บันทึกข้อความ (Save Text)” หรือ “สร้าง Flashcard” จากหน้า Translation และ Text Extractor ได้ทันที (มีระบบตรวจการ์ดซ้ำพร้อมปุ่ม “เพิ่มอยู่ดี” หากต้องการเก็บแยก)",
+          "หน้า Saved Text รองรับค้นหา กรองตามภาษา แก้ไขข้อความ และสั่งวิเคราะห์คำศัพท์เชิงลึกเพิ่มเติมจากรายการที่บันทึกไว้ได้",
+          "หน้า Flashcards รองรับสลับลำดับการ์ด (Shuffle), เปิด/ปิดเสียงอ่าน (Furigana), พลิกดูคำตอบ และทำเครื่องหมายจำได้แล้วโดยไม่ต้องต่อเน็ต",
           "ข้อความที่บันทึกไว้ใน Saved Text ยังช่วยให้หน้าแปลดึงคำตอบเดิมขึ้นมาแสดงได้ทันทีโดยไม่เสียโควตา",
         ],
-        offlineNote: "เปิดอ่านและทบทวนข้อมูลที่บันทึกไว้ได้ 100% แบบออฟไลน์และ 0 Token",
+        offlineNote: "เปิดอ่าน แก้ไข และทบทวนข้อมูลที่บันทึกไว้ได้ 100% แบบออฟไลน์และ 0 Token",
+      },
+      {
+        key: "guide.features.personalization",
+        title: "Personalization · Motion & Animation (ธีม พื้นหลัง และแอนิเมชัน)",
+        subtitle: "ปรับแต่งหน้าตา Kotoba ให้สบายตาและเหมาะกับเครื่องของคุณ",
+        bullets: [
+          "แท็บ Background: ตั้งพื้นหลังเป็นรูปภาพ (Picture), สีพื้น (Solid Color) หรือสไลด์โชว์ (Slideshow) พร้อมปรับ Dark Overlay และ Overlay Opacity ให้ข้อความอ่านง่าย",
+          "แท็บ Colors: เลือกโหมดสี Light / Dark / System, เปิด/ปิด Transparency effects และเลือก Accent color ตามต้องการ",
+          "สวิตช์ “Enable Animations”: เปิด/ปิดแอนิเมชันทั่วทั้งโปรแกรม (เมื่อปิด ไอคอน GIF ในหน้า Settings จะหยุดค้างที่เฟรมแรกเพื่อความสบายตาและลดการใช้ทรัพยากร)",
+          "ปุ่ม “Reset Personalization” จะรีเซ็ตเฉพาะพื้นหลัง สี และความโปร่งแสงเท่านั้น ไม่ลบคำศัพท์ Flashcards หรือ API Key",
+        ],
+        offlineNote: "การปรับแต่งทั้งหมดเก็บอยู่ในเครื่องของคุณและทำงานออฟไลน์ได้ 100%",
+        action: {
+          key: "guide.features.action-personalization",
+          label: "ไปที่ Personalization · Motion & Animation",
+          targetCategory: "personalization",
+        },
       },
       {
         key: "guide.features.data",
@@ -821,7 +989,7 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
         subtitle: "จัดการพื้นที่จัดเก็บและล้างข้อมูลเมื่อต้องการเริ่มต้นใหม่",
         bullets: [
           "บนแอป Desktop สามารถกด “ล้างแคชภาพ OCR” แยกต่างหากได้โดยไม่ลบคำศัพท์ที่บันทึกไว้",
-          "ปุ่ม “Clear All Data” ในหมวด “Data” จะลบคำศัพท์ ข้อความที่บันทึก Flashcards และแคชคำแปลทั้งหมด (ไม่สามารถย้อนกลับได้) แต่จะยังคงการตั้งค่าหลักของแอปไว้",
+          "ปุ่ม “Clear All Data” ในหมวด “Data” จะลบคำศัพท์ ข้อความที่บันทึก Flashcards และแคชคำแปลทั้งหมด (ไม่สามารถย้อนกลับได้) แต่จะยังคงการตั้งค่าหลัก API Key และชุดพจนานุกรมในเครื่องไว้",
         ],
         offlineNote: "ข้อมูลทั้งหมดเก็บอยู่ในเครื่องของคุณเท่านั้น",
         action: {
@@ -858,16 +1026,52 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
         },
       },
       {
+        key: "guide.trouble.cloud-ai-fail",
+        symptom: "เลือก Cloud AI ค่ายอื่น (OpenAI / OpenRouter / Groq / DeepSeek / Claude / Custom) แล้วแปลไม่ได้",
+        causes: [
+          "ยังไม่ได้บันทึก API Key ของค่ายนั้น หรือคีย์หมดอายุ/เครดิตหมด",
+          "ชื่อ “Model ID” ว่างอยู่ พิมพ์ผิด หรือบัญชีไม่มีสิทธิ์เข้าถึงโมเดลนั้น",
+          "กรณี Custom AI: กรอก Base URL ที่ไม่ใช่ https:// สาธารณะ (เช่น http:// หรือ localhost)",
+        ],
+        fixes: [
+          "ไปที่ “Gemini API Configuration” เลือกค่ายที่ต้องการ วาง API Key แล้วกด “Save”",
+          "กด “โหลดรายชื่อโมเดล” หรือเลือกจากปุ่มโมเดลแนะนำ จากนั้นกด “ทดสอบการเชื่อมต่อ”",
+          "หากใช้เซิร์ฟเวอร์ AI บนเครื่องตัวเอง (localhost) ให้ไปตั้งค่าใน “Local Cloud & Zero-Token Mode” แทน Custom Cloud AI",
+        ],
+        action: {
+          key: "guide.trouble.action-cloud-ai",
+          label: "ไปตั้งค่า Cloud AI",
+          targetCategory: "gemini",
+        },
+      },
+      {
+        key: "guide.trouble.cloud-ai-ocr",
+        symptom: "ใช้ Cloud AI ค่ายอื่น (ไม่ใช่ Gemini) แล้วจับภาพ OCR ไม่ได้",
+        causes: [
+          "ผู้ให้บริการอย่าง OpenAI, OpenRouter, Groq, DeepSeek, Claude และ Custom ใช้สำหรับแปลข้อความและวิเคราะห์คำศัพท์เท่านั้น ไม่ได้ใช้เป็น OCR Engine",
+          "OCR Engine ยังตั้งเป็น “Gemini AI” ทั้งที่ไม่ได้ใส่ Gemini API Key",
+        ],
+        fixes: [
+          "กดปุ่ม “สลับ OCR เป็น Windows OCR” ในหน้าตั้งค่า Cloud AI หรือไปที่หมวด “Desktop App” แล้วเลือก “Windows OCR” (0 Quota)",
+          "ติดตั้งชุดภาษาญี่ปุ่นใน Windows (Windows Settings → Time & language → Language & region → Add Japanese) เพื่อให้ Windows OCR อ่านภาษาญี่ปุ่นได้ แล้วส่งข้อความไปแปลด้วย Cloud AI ค่ายที่เลือกไว้ตามปกติ",
+        ],
+        action: {
+          key: "guide.trouble.action-cloud-ocr",
+          label: "ไปตั้งค่า OCR ใน Desktop App",
+          targetCategory: "desktop",
+        },
+      },
+      {
         key: "guide.trouble.dict-not-matching",
         symptom: "แปลคำเดี่ยวแต่ไม่ขึ้น “จากพจนานุกรมในเครื่อง (0 Token)”",
         causes: [
           "ปิดสวิตช์ “เปิดใช้งานพจนานุกรมในเครื่อง” อยู่ หรือลบชุดเริ่มต้นออกไปแล้ว",
-          "ใส่บริบทเพิ่มเติม (Context) หรือพิมพ์เป็นประโยคยาวมากกว่าคำเดี่ยว",
+          "เปิดปุ่ม “บริบทต่อเนื่อง” พร้อมมีประโยคก่อนหน้าค้างอยู่ หรือพิมพ์เป็นประโยคยาวมากกว่าคำเดี่ยว",
           "คำดังกล่าวไม่อยู่ในชุดเริ่มต้น 572 คำ (และยังไม่ได้นำเข้า Pack เพิ่ม)",
         ],
         fixes: [
-          "ตรวจว่าสวิตช์ “เปิดใช้งานพจนานุกรมในเครื่อง” เปิดอยู่",
-          "เปิด “จัดการชุดพจนานุกรม” เพื่อเช็กว่าชุดพจนานุกรมเปิดใช้งานอยู่ หรือกด “กู้คืนชุดเริ่มต้น”",
+          "ตรวจว่าปิด “บริบทต่อเนื่อง” หรือกด “ล้างบริบท” บนหน้า Translation แล้ว",
+          "ตรวจว่าสวิตช์ “เปิดใช้งานพจนานุกรมในเครื่อง” เปิดอยู่ และลองทดสอบคำใน “จัดการชุดพจนานุกรม” → “ทดสอบค้นหาแบบออฟไลน์ (0 Token)” (หรือกด “กู้คืนชุดเริ่มต้น”)",
           "หากเป็นคำนอกชุดเริ่มต้น สามารถนำเข้าไฟล์เสริมผ่าน “นำเข้า Pack (.json)” หรือปล่อยให้ AI ช่วยแปล (และเก็บลงแคชไว้ใช้ซ้ำครั้งหน้า)",
         ],
         action: {
@@ -887,7 +1091,7 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
         fixes: [
           "เปิด Ollama หรือ LM Studio และเช็กว่าดาวน์โหลดโมเดลไว้แล้วอย่างน้อย 1 ตัว",
           "เลือก Preset ที่ตรงกับโปรแกรมแล้วกด “ทดสอบการเชื่อมต่อ & โหลดรายชื่อโมเดล” จากนั้นเลือกโมเดล",
-          "หากอยากให้สลับไปใช้ Gemini อัตโนมัติตอนปิด Ollama ให้เปิดสวิตช์ “สลับไปใช้ Gemini API อัตโนมัติเมื่อ Local AI ไม่ตอบสนอง” หรือกด “ลองแปลด้วย Gemini AI แทน” เป็นครั้ง ๆ",
+          "หากอยากให้สลับไปใช้ Cloud AI อัตโนมัติตอนปิด Ollama ให้เปิดสวิตช์ “สลับไปใช้ Gemini API อัตโนมัติเมื่อ Local AI ไม่ตอบสนอง” หรือกด “ลองแปลด้วย Gemini AI แทน” เป็นครั้ง ๆ",
         ],
         action: {
           key: "guide.trouble.action-local-ai",
@@ -900,12 +1104,12 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
         symptom: "Windows OCR อ่านภาษาญี่ปุ่นไม่ได้ หรือสลับไปใช้ Gemini ตลอด",
         causes: [
           "เครื่อง Windows ยังไม่ได้ติดตั้งชุดภาษาญี่ปุ่น (ja-JP)",
-          "ตัวอักษรในภาพเล็กเกินไป ฟอนต์แต่งจัด หรือฉากหลังรก",
+          "ตัวอักษรในภาพเล็กเกินไป ฟอนต์แต่งจัด แนวตั้ง หรือฉากหลังรก",
         ],
         fixes: [
           "เช็กป้ายสถานะ Windows Language Packs ในหมวด “Desktop App” ว่า ja-JP ขึ้นเครื่องหมาย ✓ หรือไม่",
           "ถ้ายังไม่ขึ้น ให้ติดตั้งที่ Windows Settings → Time & language → Language & region → Add Japanese แล้วเปิดแอปใหม่",
-          "หากภาพฟอนต์อ่านยาก (เช่น มังงะลายมือ) แนะนำให้เลือก “Auto (Hybrid)” หรือ “Gemini AI”",
+          "หากภาพฟอนต์อ่านยาก (เช่น มังงะลายมือหรือข้อความแนวตั้ง) แนะนำให้เลือก “Auto (Hybrid)”, “Gemini AI” หรือกดปุ่ม “อ่านใหม่ด้วย AI (Gemini)” หลังจับภาพ",
         ],
         action: {
           key: "guide.trouble.action-desktop",
@@ -915,12 +1119,12 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
       },
       {
         key: "guide.trouble.shortcut-conflict",
-        symptom: "คีย์ลัดจับภาพหน้าจอบน Desktop กดไม่ติด",
+        symptom: "คีย์ลัดจับภาพหน้าจอบน Desktop (Ctrl+Shift+E) กดไม่ติด",
         causes: [
           "คีย์ลัดซ้ำกับโปรแกรมอื่นที่เปิดอยู่ (ในหมวด Desktop App จะขึ้นว่า “ถูกโปรแกรมอื่นใช้งานอยู่”)",
         ],
         fixes: [
-          "ตรวจสอบสถานะคีย์ลัดในหมวด “Desktop App” และปิดโปรแกรมที่แย่งคีย์ลัด หรือเปิดหน้า Text Extractor แล้วกดจับภาพจากในแอปแทน",
+          "ตรวจสอบสถานะคีย์ลัดในหมวด “Desktop App” และปิดโปรแกรมที่แย่งคีย์ลัด หรือเปิดหน้า Text Extractor แล้วกดปุ่ม “Capture Screen Text” จากในแอปแทน",
         ],
         action: {
           key: "guide.trouble.action-shortcut",
@@ -935,8 +1139,25 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
         key: "guide.faq.free-to-use",
         question: "ต้องเสียเงินซื้อแพ็กเกจหรือพจนานุกรมกับ Kotoba ไหม?",
         answer:
-          "ไม่ต้องซื้อแพ็กเกจใด ๆ กับแอปครับ Kotoba ออกแบบให้คุณใช้ Gemini API Key ของตัวเอง (ซึ่ง Google มีระดับใช้งานฟรีตามเงื่อนไขล่าสุดของ Google) ควบคู่กับแคช พจนานุกรมในเครื่อง และ Local AI เพื่อลดการใช้โควตาให้น้อยที่สุด",
+          "ไม่ต้องซื้อแพ็กเกจใด ๆ กับแอปครับ Kotoba ออกแบบให้คุณใช้ API Key ของตัวเอง (เช่น Gemini, OpenRouter โมเดล :free หรือ Groq ที่มีระดับใช้งานฟรีตามเงื่อนไขล่าสุดของแต่ละค่าย) ควบคู่กับแคช พจนานุกรมในเครื่อง และ Local AI เพื่อลดการใช้โควตาให้น้อยที่สุด",
         verifyExternal: true,
+      },
+      {
+        key: "guide.faq.multi-cloud-providers",
+        question: "ใช้ OpenAI, OpenRouter, Groq, DeepSeek หรือ Claude แทน Gemini ได้ไหม?",
+        answer:
+          "ได้ครับ ไปที่ Settings → “Gemini API Configuration” แล้วเลือกค่ายที่ต้องการใน “ผู้ให้บริการ Cloud AI หลัก (Active Provider)” ใส่ API Key และ Model ID ได้เลย (คีย์ทุกค่ายเข้ารหัสด้วย Windows DPAPI บน Desktop) ทั้งนี้ค่ายอื่นใช้สำหรับการแปลและวิเคราะห์คำศัพท์ ส่วน OCR บน Windows ให้เลือก “Windows OCR” เพื่อใช้งานฟรี 0 Quota ได้ทันที",
+        action: {
+          key: "guide.faq.action-cloud-providers",
+          label: "ไปเลือกผู้ให้บริการ Cloud AI",
+          targetCategory: "gemini",
+        },
+      },
+      {
+        key: "guide.faq.context-mode",
+        question: "ปุ่ม “บริบทต่อเนื่อง (0/3)” บนหน้า Translation คืออะไร?",
+        answer:
+          "คือการแนบประโยคที่คุณแปลล่าสุด (สูงสุด 3 ประโยค เก็บเฉพาะในเซสชันปัจจุบัน) ส่งให้ AI ช่วยตีความสรรพนามและน้ำเสียงของบทสนทนาต่อเนื่อง ค่าเริ่มต้นถูกปิดไว้เพื่อให้การค้นคำเดี่ยวใช้พจนานุกรมในเครื่อง (0 Token) ได้เสมอ และคุณสามารถเปิดตอนแปลนิยาย/บทสนทนาหรือกด “ล้างบริบท” ได้ตลอดเวลา",
       },
       {
         key: "guide.faq.local-dict-vs-local-ai",
@@ -953,13 +1174,13 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
         key: "guide.faq.dict-badge-meaning",
         question: "ป้าย “จากพจนานุกรมในเครื่อง (0 Token)” แปลว่าคำแปลถูก 100% ใช่ไหม?",
         answer:
-          "ป้ายนี้บอกว่าผลลัพธ์มาจากฐานข้อมูลในเครื่องโดยไม่ใช้โควตา Gemini เท่านั้น หากคำนั้นมีหลายความหมาย คำพ้องเสียง หรือมาจากชุดนำเข้าที่มีป้าย “AI ยังไม่ตรวจ” คุณสามารถกดปุ่ม “แปลละเอียดด้วย AI” เพื่อตรวจซ้ำตามบริบทได้ทันที",
+          "ป้ายนี้บอกว่าผลลัพธ์มาจากฐานข้อมูลในเครื่องโดยไม่ใช้โควตา AI เท่านั้น หากคำนั้นมีหลายความหมาย คำพ้องเสียง หรือมาจากชุดนำเข้าที่มีป้าย “AI ยังไม่ตรวจ” คุณสามารถกดปุ่ม “แปลละเอียดด้วย AI” เพื่อตรวจซ้ำตามบริบทได้ทันที",
       },
       {
         key: "guide.faq.silent-gemini-spend",
-        question: "เปิด Local AI ไว้แล้วลืมเปิด Ollama แอปจะแอบใช้โควตา Gemini ไหม?",
+        question: "เปิด Local AI ไว้แล้วลืมเปิด Ollama แอปจะแอบใช้โควตาคลาวด์ไหม?",
         answer:
-          "ไม่ครับ ค่าเริ่มต้นของสวิตช์ “สลับไปใช้ Gemini API อัตโนมัติเมื่อ Local AI ไม่ตอบสนอง” ถูกปิดไว้เพื่อป้องกันการใช้โควตาโดยไม่ตั้งใจ แอปจะขึ้นแจ้งเตือนและให้คุณตัดสินใจกด “ลองแปลด้วย Gemini AI แทน” เอง",
+          "ไม่ครับ ค่าเริ่มต้นของสวิตช์ “สลับไปใช้ Gemini API อัตโนมัติเมื่อ Local AI ไม่ตอบสนอง” ถูกปิดไว้เพื่อป้องกันการใช้โควตาโดยไม่ตั้งใจ แอปจะขึ้นแจ้งเตือนและให้คุณตัดสินใจกด “ลองแปลด้วย Gemini AI แทน” เอง (และหากคุณเลือกเปิดสวิตช์สลับอัตโนมัติไว้ ระบบจะสลับไปใช้ผู้ให้บริการ Cloud AI หลักที่คุณตั้งค่าไว้)",
         action: {
           key: "guide.faq.action-local-ai-fallback",
           label: "ตรวจสอบสวิตช์ใน Local Cloud & Zero-Token Mode",
@@ -968,9 +1189,9 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
       },
       {
         key: "guide.faq.reinstall-data",
-        question: "ถอนการติดตั้งหรืออัปเดต Kotoba ข้อมูลคำศัพท์จะหายไหม?",
+        question: "ถอนการติดตั้งหรืออัปเดต Kotoba ข้อมูลคำศัพท์และ API Key จะหายไหม?",
         answer:
-          "บนแอป Desktop ข้อมูลผู้ใช้เก็บแยกไว้ในโฟลเดอร์โปรไฟล์ (เปิดดูได้จากหมวด “Desktop App”) การอัปเดตปกติจะไม่ลบข้อมูลของคุณ แต่หากล้างโปรไฟล์/ข้อมูลเบราว์เซอร์ แคชและพจนานุกรมใน IndexedDB จะถูกล้างไปด้วย (ชุดเริ่มต้น 572 คำสามารถกู้คืนได้ใหม่เมื่อเปิดแอป)",
+          "บนแอป Desktop ข้อมูลผู้ใช้และคีย์ที่เข้ารหัส (gemini-key.bin, cloud-ai-keys.bin) เก็บแยกไว้ในโฟลเดอร์โปรไฟล์ (เปิดดูได้จากหมวด “Desktop App”) การอัปเดตปกติจะไม่ลบข้อมูลของคุณ แต่หากล้างโปรไฟล์/ข้อมูลเบราว์เซอร์ แคชและพจนานุกรมใน IndexedDB จะถูกล้างไปด้วย (ชุดเริ่มต้น 572 คำสามารถกู้คืนได้ใหม่เมื่อเปิดแอป)",
       },
       {
         key: "guide.faq.pack-import-limits",

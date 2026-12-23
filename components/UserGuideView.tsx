@@ -10,7 +10,10 @@ import {
   Lightbulb,
   ShieldAlert,
 } from "lucide-react";
-import type { SettingsCategoryId } from "@/lib/settings-categories";
+import {
+  SETTINGS_CATEGORY_MAP,
+  type SettingsCategoryId,
+} from "@/lib/settings-categories";
 import {
   GUIDE_TABS,
   USER_GUIDE_CONTENT,
@@ -33,12 +36,15 @@ type ErrorGroupFilter = "all" | GuideErrorEntry["group"];
 const ERROR_GROUP_LABELS: Record<ErrorGroupFilter, string> = {
   all: "ทั้งหมด",
   gemini: "Gemini API",
+  "cloud-ai": "Cloud AI",
   "local-ai": "Local AI",
   client: "ออฟไลน์",
 };
 
 const ERROR_GROUP_BADGE_CLASSES: Record<GuideErrorEntry["group"], string> = {
   gemini: "border-ai-300/70 bg-ai-50/70 text-ai-700 dark:border-ai-600/70 dark:bg-ai-700/20 dark:text-ai-200",
+  "cloud-ai":
+    "border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-300",
   "local-ai":
     "border-teal-500/35 bg-teal-500/10 text-teal-700 dark:text-teal-300",
   client:
@@ -512,7 +518,7 @@ export default function UserGuideView({
                 ตารางข้อความ Error ({filteredErrors.length} รายการ)
               </p>
               <div className="flex flex-wrap gap-1">
-                {(["all", "gemini", "local-ai", "client"] as const).map((group) => {
+                {(["all", "gemini", "cloud-ai", "local-ai", "client"] as const).map((group) => {
                   const active = errorFilter === group;
                   return (
                     <button
@@ -587,10 +593,7 @@ export default function UserGuideView({
                             <GuideActionButton
                               action={{
                                 key: `${err.key}.jump`,
-                                label:
-                                  err.targetCategory === "gemini"
-                                    ? "ไปที่ Gemini API Configuration"
-                                    : "ไปที่ Local Cloud & Zero-Token Mode",
+                                label: `ไปที่ ${SETTINGS_CATEGORY_MAP[err.targetCategory].label}`,
                                 targetCategory: err.targetCategory,
                               }}
                               onNavigateCategory={onNavigateCategory}

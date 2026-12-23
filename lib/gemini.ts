@@ -1,5 +1,14 @@
 import { createHash } from "node:crypto";
-import { GoogleGenerativeAI, SchemaType, UsageMetadata } from "@google/generative-ai";
+import {
+  GoogleGenAI,
+  Type,
+  type GenerateContentConfig,
+  type GenerateContentResponse,
+  type GenerateContentResponseUsageMetadata,
+  type Schema,
+} from "@google/genai";
+
+type UsageMetadata = GenerateContentResponseUsageMetadata;
 import { SourceLanguage, TranslationResult } from "./types";
 import {
   MAX_CONTEXT_SENTENCE_LENGTH,
@@ -63,6 +72,7 @@ export type {
 export {
   DEFAULT_MAX_RETRIES,
   DEFAULT_OCR_FALLBACK_IMAGE_TOKENS,
+  GEMINI_IMAGE_TILE_EDGE_PX,
   GEMINI_IMAGE_TILE_TOKENS,
   GEMINI_SMALL_IMAGE_MAX_EDGE_PX,
   HARD_MAX_QUOTA_PARTITIONS,
@@ -86,6 +96,7 @@ export {
 
 // Server-only. Never import this file from a "use client" component.
 export const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-flash-lite-latest";
+export const GEMINI_API_VERSION = process.env.GEMINI_API_VERSION?.trim() || "v1beta";
 export const DEFAULT_TIMEOUT_MS = 25000; // 25 seconds timeout
 export const DEFAULT_STATUS_TIMEOUT_MS = 10000; // 10 seconds timeout for connectivity probe
 export const MAX_QUEUE_WAIT_MS = 15000; // 15 seconds max queue wait
@@ -1426,7 +1437,8 @@ export function recordUsageMetadata(usage?: UsageMetadata | null) {
   const { telemetry } = getRuntimeState();
   const prompt = Number(usage.promptTokenCount) || 0;
   const candidates = Number(usage.candidatesTokenCount) || 0;
-  const total = Number(usage.totalTokenCount) || prompt + candidates;
+  const thoughts = Number(usage.thoughtsTokenCount) || 0;
+  const total = Number(usage.totalTokenCount) || prompt + candidates + thoughts;
   telemetry.promptTokens += prompt;
   telemetry.candidateTokens += candidates;
   telemetry.totalTokens += total;
@@ -1973,13 +1985,53 @@ interface GoogleRpcErrorInfo {
   metadata?: Record<string, string>;
 }
 
+function tryParseApiErrorJson(err: unknown): Record<string, unknown> | null {
+  if (!(err instanceof Error) || typeof err.message !== "string") return null;
+  const msg = err.message.trim();
+  const startIdx = msg.indexOf("{");
+  const endIdx = msg.lastIndexOf("}");
+  if (startIdx < 0 || endIdx <= startIdx) return null;
+  try {
+    const parsed = JSON.parse(msg.slice(startIdx, endIdx + 1)) as unknown;
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 function getErrorDetailsArray(err: unknown): Record<string, unknown>[] {
   if (typeof err !== "object" || err === null) return [];
-  const raw = (err as { errorDetails?: unknown }).errorDetails;
-  if (!Array.isArray(raw)) return [];
-  return raw.filter(
-    (item): item is Record<string, unknown> => typeof item === "object" && item !== null
-  );
+  const rec = err as Record<string, unknown>;
+
+  // 1) Legacy @google/generative-ai shape (`err.errorDetails`) or direct `err.details`
+  const direct = Array.isArray(rec.errorDetails)
+    ? rec.errorDetails
+    : Array.isArray(rec.details)
+      ? rec.details
+      : null;
+  if (direct) {
+    return direct.filter(
+      (item): item is Record<string, unknown> => typeof item === "object" && item !== null
+    );
+  }
+
+  // 2) @google/genai ApiError shape: JSON payload embedded in `err.message`
+  const parsed = tryParseApiErrorJson(err);
+  if (parsed) {
+    const innerError =
+      typeof parsed.error === "object" && parsed.error !== null
+        ? (parsed.error as Record<string, unknown>)
+        : parsed;
+    if (Array.isArray(innerError.details)) {
+      return innerError.details.filter(
+        (item): item is Record<string, unknown> => typeof item === "object" && item !== null
+      );
+    }
+  }
+
+  return [];
 }
 
 function getRpcDetailType(detail: Record<string, unknown>): string {
@@ -2442,8 +2494,18 @@ export function classifyGeminiError(err: unknown): GeminiErrorClassification {
 
   const rawStatus =
     typeof err === "object" && err !== null ? (err as { status?: unknown }).status : undefined;
-  const upstreamStatus =
+  let upstreamStatus =
     typeof rawStatus === "number" && Number.isInteger(rawStatus) ? rawStatus : undefined;
+  if (upstreamStatus === undefined) {
+    const parsedJson = tryParseApiErrorJson(err);
+    const innerCode =
+      parsedJson && typeof parsedJson.error === "object" && parsedJson.error !== null
+        ? (parsedJson.error as Record<string, unknown>).code
+        : parsedJson?.code;
+    if (typeof innerCode === "number" && Number.isInteger(innerCode)) {
+      upstreamStatus = innerCode;
+    }
+  }
   const retryAfterMs = extractGeminiRetryDelay(err) ?? undefined;
   const retryAfterSeconds = retryMsToSeconds(retryAfterMs);
   const errorInfo = extractGeminiErrorInfo(err);
@@ -3714,6 +3776,111 @@ async function executeSmartGeminiTask<T>(params: {
   });
 }
 
+const BLOCKED_FINISH_REASONS = new Set([
+  "SAFETY",
+  "RECITATION",
+  "LANGUAGE",
+  "PROHIBITED_CONTENT",
+  "SPII",
+  "BLOCKLIST",
+]);
+
+const modelsWithoutThinkingConfig = new Set<string>();
+
+/**
+ * Resolves `thinkingConfig` for OCR / status calls to disable hidden reasoning tokens
+ * (`thinkingBudget: 0`) on thinking-capable Gemini models (2.5+, 3+, `-latest` aliases),
+ * while safely omitting `thinkingConfig` on legacy non-thinking models (1.5 / 2.0) or
+ * when disabled via `GEMINI_OCR_THINKING_BUDGET=none`.
+ */
+export function resolveOcrThinkingConfig(
+  modelName: string,
+  env: Record<string, string | undefined> = process.env
+): { thinkingBudget: number } | undefined {
+  const normalizedModel = typeof modelName === "string" ? modelName.trim().toLowerCase() : "";
+  if (normalizedModel && modelsWithoutThinkingConfig.has(normalizedModel)) {
+    return undefined;
+  }
+
+  const rawOverride = env.GEMINI_OCR_THINKING_BUDGET?.trim().toLowerCase();
+  if (rawOverride !== undefined && rawOverride !== "") {
+    if (rawOverride === "none" || rawOverride === "off" || rawOverride === "disabled") {
+      return undefined;
+    }
+    const parsed = Number(rawOverride);
+    if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 24576) {
+      return { thinkingBudget: parsed };
+    }
+  }
+
+  // Legacy Gemini 1.5 / 2.0 models (unless explicitly a thinking variant) reject thinkingConfig
+  if (
+    /^gemini-(?:1\.5|2\.0)-/.test(normalizedModel) &&
+    !normalizedModel.includes("thinking")
+  ) {
+    return undefined;
+  }
+
+  return { thinkingBudget: 0 };
+}
+
+/**
+ * Detects HTTP 400 errors caused by sending `thinkingConfig` to a model that does not support it.
+ */
+export function isUnsupportedThinkingConfigError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const status = (err as { status?: unknown }).status;
+  if (typeof status === "number" && status !== 400) return false;
+  const lower = err.message.toLowerCase();
+  return (
+    (lower.includes("thinkingconfig") ||
+      lower.includes("thinking_config") ||
+      lower.includes("thinkingbudget") ||
+      lower.includes("thinking_budget") ||
+      lower.includes("thinking is not supported") ||
+      lower.includes("budget 0 is invalid")) &&
+    (lower.includes("not supported") ||
+      lower.includes("unknown name") ||
+      lower.includes("invalid") ||
+      lower.includes("cannot find field") ||
+      lower.includes("not enabled") ||
+      lower.includes("does not support"))
+  );
+}
+
+/**
+ * Extracts generated text from a `@google/genai` GenerateContentResponse and throws
+ * a structured content-blocked error when Gemini blocks the prompt or candidate.
+ */
+export function extractGeneratedTextOrThrow(response: GenerateContentResponse): string {
+  const blockReason = response.promptFeedback?.blockReason;
+  if (typeof blockReason === "string") {
+    const normalizedReason = String(blockReason);
+    if (
+      normalizedReason.length > 0 &&
+      normalizedReason !== "BLOCKED_REASON_UNSPECIFIED" &&
+      normalizedReason !== "BLOCK_REASON_UNSPECIFIED"
+    ) {
+      const err = new Error(`Response blocked by Gemini safety filter (${normalizedReason})`) as Error & {
+        response?: unknown;
+      };
+      err.response = response;
+      throw err;
+    }
+  }
+
+  const firstFinishReason = response.candidates?.[0]?.finishReason;
+  if (typeof firstFinishReason === "string" && BLOCKED_FINISH_REASONS.has(firstFinishReason)) {
+    const err = new Error(`Candidate blocked by Gemini safety filter (${firstFinishReason})`) as Error & {
+      response?: unknown;
+    };
+    err.response = response;
+    throw err;
+  }
+
+  return typeof response.text === "string" ? response.text : "";
+}
+
 export function getClient() {
   const key = process.env.GEMINI_API_KEY;
   if (!key) {
@@ -3721,20 +3888,39 @@ export function getClient() {
       "GEMINI_API_KEY is not set. Add it to .env.local and restart the dev server."
     );
   }
-  return new GoogleGenerativeAI(key);
+  return new GoogleGenAI({ apiKey: key, apiVersion: GEMINI_API_VERSION });
 }
 
 export function getGeminiModel(options?: {
   modelName?: string;
   systemInstruction?: string;
-  generationConfig?: Record<string, unknown>;
+  generationConfig?: GenerateContentConfig;
 }) {
-  const genAI = getClient();
-  return genAI.getGenerativeModel({
-    model: options?.modelName || GEMINI_MODEL,
-    systemInstruction: options?.systemInstruction,
-    generationConfig: options?.generationConfig,
-  });
+  const ai = getClient();
+  const model = options?.modelName || GEMINI_MODEL;
+  const baseConfig: GenerateContentConfig = {
+    ...(options?.generationConfig ?? {}),
+    ...(options?.systemInstruction ? { systemInstruction: options.systemInstruction } : {}),
+  };
+
+  return {
+    model,
+    generateContent: (
+      contents: Parameters<GoogleGenAI["models"]["generateContent"]>[0]["contents"],
+      requestOptions?: { signal?: AbortSignal; configOverride?: Partial<GenerateContentConfig> }
+    ): Promise<GenerateContentResponse> => {
+      const config: GenerateContentConfig = {
+        ...baseConfig,
+        ...(requestOptions?.configOverride ?? {}),
+        ...(requestOptions?.signal ? { abortSignal: requestOptions.signal } : {}),
+      };
+      return ai.models.generateContent({
+        model,
+        contents,
+        config,
+      });
+    },
+  };
 }
 
 /**
@@ -3844,21 +4030,21 @@ Rules:
 4. For English: set "reading" to null.
 5. Never return an empty translatedText.`;
 
-const translationResponseSchema = {
-  type: SchemaType.OBJECT,
+const translationResponseSchema: Schema = {
+  type: Type.OBJECT,
   properties: {
-    originalText: { type: SchemaType.STRING },
+    originalText: { type: Type.STRING },
     reading: {
-      type: SchemaType.STRING,
+      type: Type.STRING,
       nullable: true,
       description: "For Japanese: complete context-accurate Hiragana reading (e.g. 桜 -> さくら). For English: null.",
     },
-    translatedText: { type: SchemaType.STRING },
-    sourceLanguage: { type: SchemaType.STRING, enum: ["Japanese", "English"] },
-    targetLanguage: { type: SchemaType.STRING, enum: ["Thai"] },
+    translatedText: { type: Type.STRING },
+    sourceLanguage: { type: Type.STRING, enum: ["Japanese", "English"] },
+    targetLanguage: { type: Type.STRING, enum: ["Thai"] },
   },
   required: ["originalText", "translatedText", "sourceLanguage", "targetLanguage"],
-} as const;
+};
 
 const TRANSLATION_SCHEMA_OVERHEAD_TOKENS = estimateTextTokens(
   JSON.stringify(translationResponseSchema)
@@ -3941,7 +4127,7 @@ export async function translateCore(
         systemInstruction: TRANSLATION_SYSTEM_INSTRUCTION,
         generationConfig: {
           responseMimeType: "application/json",
-          responseSchema: translationResponseSchema as any,
+          responseSchema: translationResponseSchema,
           temperature: 0.2,
           maxOutputTokens: 2048,
         },
@@ -3955,9 +4141,9 @@ export async function translateCore(
         sharedSignal
       );
 
-      recordUsageMetadata(response.response.usageMetadata);
-      reservation.reconcileActual(response.response.usageMetadata);
-      const raw = response.response.text();
+      recordUsageMetadata(response.usageMetadata);
+      reservation.reconcileActual(response.usageMetadata);
+      const raw = extractGeneratedTextOrThrow(response);
       let parsed: unknown;
       try {
         parsed = JSON.parse(raw);
@@ -4009,60 +4195,60 @@ Rules:
 - Never fabricate readings or meanings: if unsure, set "uncertain": true and explain in Thai in "usageNote".
 - Write all meanings, explanations, and notes in Thai.`;
 
-const vocabResponseSchema = {
-  type: SchemaType.OBJECT,
+const vocabResponseSchema: Schema = {
+  type: Type.OBJECT,
   properties: {
-    sourceLanguage: { type: SchemaType.STRING, enum: ["Japanese", "English"] },
-    word: { type: SchemaType.STRING },
-    reading: { type: SchemaType.STRING, nullable: true },
-    partOfSpeech: { type: SchemaType.STRING, nullable: true },
-    meaning: { type: SchemaType.ARRAY, items: { type: SchemaType.STRING } },
-    explanation: { type: SchemaType.STRING },
-    usageNote: { type: SchemaType.STRING, nullable: true },
-    uncertain: { type: SchemaType.BOOLEAN, nullable: true },
+    sourceLanguage: { type: Type.STRING, enum: ["Japanese", "English"] },
+    word: { type: Type.STRING },
+    reading: { type: Type.STRING, nullable: true },
+    partOfSpeech: { type: Type.STRING, nullable: true },
+    meaning: { type: Type.ARRAY, items: { type: Type.STRING } },
+    explanation: { type: Type.STRING },
+    usageNote: { type: Type.STRING, nullable: true },
+    uncertain: { type: Type.BOOLEAN, nullable: true },
     kanjiBreakdown: {
-      type: SchemaType.ARRAY,
+      type: Type.ARRAY,
       nullable: true,
       items: {
-        type: SchemaType.OBJECT,
+        type: Type.OBJECT,
         properties: {
-          kanji: { type: SchemaType.STRING },
-          reading: { type: SchemaType.STRING },
-          meaning: { type: SchemaType.STRING },
+          kanji: { type: Type.STRING },
+          reading: { type: Type.STRING },
+          meaning: { type: Type.STRING },
         },
         required: ["kanji", "reading", "meaning"],
       },
     },
     relatedWords: {
-      type: SchemaType.ARRAY,
+      type: Type.ARRAY,
       items: {
-        type: SchemaType.OBJECT,
+        type: Type.OBJECT,
         properties: {
-          word: { type: SchemaType.STRING },
-          reading: { type: SchemaType.STRING, nullable: true },
-          meaning: { type: SchemaType.STRING },
+          word: { type: Type.STRING },
+          reading: { type: Type.STRING, nullable: true },
+          meaning: { type: Type.STRING },
           kanjiBreakdown: {
-            type: SchemaType.ARRAY,
+            type: Type.ARRAY,
             nullable: true,
             items: {
-              type: SchemaType.OBJECT,
+              type: Type.OBJECT,
               properties: {
-                kanji: { type: SchemaType.STRING },
-                reading: { type: SchemaType.STRING },
-                meaning: { type: SchemaType.STRING },
+                kanji: { type: Type.STRING },
+                reading: { type: Type.STRING },
+                meaning: { type: Type.STRING },
               },
               required: ["kanji", "reading", "meaning"],
             },
           },
           examples: {
-            type: SchemaType.ARRAY,
+            type: Type.ARRAY,
             nullable: true,
             items: {
-              type: SchemaType.OBJECT,
+              type: Type.OBJECT,
               properties: {
-                original: { type: SchemaType.STRING },
-                reading: { type: SchemaType.STRING },
-                translation: { type: SchemaType.STRING },
+                original: { type: Type.STRING },
+                reading: { type: Type.STRING },
+                translation: { type: Type.STRING },
               },
               required: ["original", "reading", "translation"],
             },
@@ -4072,36 +4258,36 @@ const vocabResponseSchema = {
       },
     },
     examples: {
-      type: SchemaType.ARRAY,
+      type: Type.ARRAY,
       items: {
-        type: SchemaType.OBJECT,
+        type: Type.OBJECT,
         properties: {
-          original: { type: SchemaType.STRING },
-          reading: { type: SchemaType.STRING },
-          translation: { type: SchemaType.STRING },
+          original: { type: Type.STRING },
+          reading: { type: Type.STRING },
+          translation: { type: Type.STRING },
         },
         required: ["original", "reading", "translation"],
       },
     },
     grammarPoints: {
-      type: SchemaType.ARRAY,
+      type: Type.ARRAY,
       nullable: true,
       items: {
-        type: SchemaType.OBJECT,
+        type: Type.OBJECT,
         properties: {
-          structure: { type: SchemaType.STRING },
-          meaning: { type: SchemaType.STRING },
-          conditions: { type: SchemaType.STRING, nullable: true },
-          comparison: { type: SchemaType.STRING, nullable: true },
+          structure: { type: Type.STRING },
+          meaning: { type: Type.STRING },
+          conditions: { type: Type.STRING, nullable: true },
+          comparison: { type: Type.STRING, nullable: true },
           examples: {
-            type: SchemaType.ARRAY,
+            type: Type.ARRAY,
             nullable: true,
             items: {
-              type: SchemaType.OBJECT,
+              type: Type.OBJECT,
               properties: {
-                original: { type: SchemaType.STRING },
-                reading: { type: SchemaType.STRING },
-                translation: { type: SchemaType.STRING },
+                original: { type: Type.STRING },
+                reading: { type: Type.STRING },
+                translation: { type: Type.STRING },
               },
               required: ["original", "reading", "translation"],
             },
@@ -4112,7 +4298,7 @@ const vocabResponseSchema = {
     },
   },
   required: ["sourceLanguage", "word", "meaning", "explanation", "examples", "relatedWords"],
-} as const;
+};
 
 const VOCAB_SCHEMA_OVERHEAD_TOKENS = estimateTextTokens(
   JSON.stringify(vocabResponseSchema)
@@ -4212,7 +4398,7 @@ export async function translateText(
         systemInstruction: VOCAB_SYSTEM_INSTRUCTION,
         generationConfig: {
           responseMimeType: "application/json",
-          responseSchema: vocabResponseSchema as any,
+          responseSchema: vocabResponseSchema,
           temperature: 0.3,
           maxOutputTokens: 4096,
         },
@@ -4225,9 +4411,9 @@ export async function translateText(
         "ระบบอธิบายคำศัพท์ Gemini",
         sharedSignal
       );
-      recordUsageMetadata(result.response.usageMetadata);
-      reservation.reconcileActual(result.response.usageMetadata);
-      const raw = result.response.text();
+      recordUsageMetadata(result.usageMetadata);
+      reservation.reconcileActual(result.usageMetadata);
+      const raw = extractGeneratedTextOrThrow(result);
       return parseVocabModelJson(raw);
     },
   });
@@ -4237,18 +4423,15 @@ export async function translateText(
 // Phase 3: OCR Text Extraction
 // -------------------------------------------------------------
 
-const OCR_PIPELINE_VERSION = "ocr-v3";
+const OCR_PIPELINE_VERSION = "ocr-v4";
 const OCR_MAX_OUTPUT_TOKENS = 1024;
 const OCR_USER_PROMPT = "Transcribe all visible text.";
 
-const OCR_SYSTEM_INSTRUCTION = `Precision OCR engine. Output ONLY raw transcribed text.
-Rules:
-1. Transcribe Japanese (Kanji, Hiragana, Katakana), English, and Thai accurately.
-2. For Japanese, strictly preserve exact small vs. full-size kana (ゃ/ゅ/ょ/っ/ぁ/ぃ/ぅ/ぇ/ぉ vs や/ゆ/よ/つ/あ/い/う/え/お), dakuten/handakuten (゛/゜), prolonged sound mark (ー), and punctuation (、/。).
-3. Preserve line breaks, spacing, paragraph structure, and punctuation.
-4. Never translate into Thai or any other language.
-5. Never summarize, rephrase, correct, or add notes, headers, or markdown fences.
-6. If no readable text exists or it is illegible, output an empty string; never guess or invent words.`;
+const OCR_SYSTEM_INSTRUCTION = `Precision OCR. Output ONLY raw visible text.
+- Accurately transcribe Japanese, English, and Thai; preserve line breaks, spacing, and punctuation.
+- Keep exact small vs full kana (ゃゅょっぁぃぅぇぉ vs やゆよつあいうえお), ゛/゜, ー, and 、/。.
+- Never translate, summarize, add notes, or use markdown fences.
+- If no legible text exists, output an empty string; never guess.`;
 
 export async function extractTextFromImage(
   base64Data: string,
@@ -4290,33 +4473,52 @@ export async function extractTextFromImage(
     modelName: effectiveModel,
     tokenEstimate,
     execute: async (sharedSignal, reservation) => {
+      const thinkingConfig = resolveOcrThinkingConfig(effectiveModel);
       const model = getGeminiModel({
         modelName: effectiveModel,
         systemInstruction: OCR_SYSTEM_INSTRUCTION,
         generationConfig: {
           temperature: 0,
           maxOutputTokens: OCR_MAX_OUTPUT_TOKENS,
+          ...(thinkingConfig ? { thinkingConfig } : {}),
         },
       });
 
-      reservation.markDispatched();
-      const result = await withTimeout(
-        (attemptSignal) =>
-          model.generateContent(
-            [
-              { text: OCR_USER_PROMPT },
-              { inlineData: { data: base64Data, mimeType } },
-            ],
-            { signal: attemptSignal }
-          ),
-        timeoutMs,
-        "ระบบ OCR Gemini",
-        sharedSignal
-      );
+      const contents = [
+        { text: OCR_USER_PROMPT },
+        { inlineData: { data: base64Data, mimeType } },
+      ];
 
-      recordUsageMetadata(result.response.usageMetadata);
-      reservation.reconcileActual(result.response.usageMetadata);
-      return result.response.text().trim();
+      reservation.markDispatched();
+      let result: GenerateContentResponse;
+      try {
+        result = await withTimeout(
+          (attemptSignal) => model.generateContent(contents, { signal: attemptSignal }),
+          timeoutMs,
+          "ระบบ OCR Gemini",
+          sharedSignal
+        );
+      } catch (err) {
+        if (thinkingConfig && isUnsupportedThinkingConfigError(err)) {
+          modelsWithoutThinkingConfig.add(effectiveModel.trim().toLowerCase());
+          result = await withTimeout(
+            (attemptSignal) =>
+              model.generateContent(contents, {
+                signal: attemptSignal,
+                configOverride: { thinkingConfig: undefined },
+              }),
+            timeoutMs,
+            "ระบบ OCR Gemini",
+            sharedSignal
+          );
+        } else {
+          throw err;
+        }
+      }
+
+      recordUsageMetadata(result.usageMetadata);
+      reservation.reconcileActual(result.usageMetadata);
+      return extractGeneratedTextOrThrow(result).trim();
     },
   });
 }
@@ -4492,21 +4694,42 @@ export async function checkGeminiStatus(
         }
       },
       execute: async (sharedSignal, reservation) => {
+        const thinkingConfig = resolveOcrThinkingConfig(effectiveModel);
         const model = getGeminiModel({
           modelName: effectiveModel,
           generationConfig: {
             maxOutputTokens: 16,
+            ...(thinkingConfig ? { thinkingConfig } : {}),
           },
         });
         reservation.markDispatched();
-        const result = await withTimeout(
-          (attemptSignal) => model.generateContent("ping", { signal: attemptSignal }),
-          timeoutMs,
-          "Gemini API status",
-          sharedSignal
-        );
-        recordUsageMetadata(result.response.usageMetadata);
-        reservation.reconcileActual(result.response.usageMetadata);
+        let result: GenerateContentResponse;
+        try {
+          result = await withTimeout(
+            (attemptSignal) => model.generateContent("ping", { signal: attemptSignal }),
+            timeoutMs,
+            "Gemini API status",
+            sharedSignal
+          );
+        } catch (err) {
+          if (thinkingConfig && isUnsupportedThinkingConfigError(err)) {
+            modelsWithoutThinkingConfig.add(effectiveModel.trim().toLowerCase());
+            result = await withTimeout(
+              (attemptSignal) =>
+                model.generateContent("ping", {
+                  signal: attemptSignal,
+                  configOverride: { thinkingConfig: undefined },
+                }),
+              timeoutMs,
+              "Gemini API status",
+              sharedSignal
+            );
+          } else {
+            throw err;
+          }
+        }
+        recordUsageMetadata(result.usageMetadata);
+        reservation.reconcileActual(result.usageMetadata);
         return true;
       },
     });

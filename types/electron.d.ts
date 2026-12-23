@@ -2,6 +2,21 @@
 // This file is auto-loaded by TypeScript when placed in the types/ directory.
 
 declare global {
+  type DesktopCloudProviderId =
+    | "openai"
+    | "openrouter"
+    | "groq"
+    | "deepseek"
+    | "anthropic"
+    | "custom";
+
+  type DesktopKeySource = "saved" | "environment" | "env-file" | "none";
+
+  type DesktopCloudKeyStatusMap = Record<
+    DesktopCloudProviderId,
+    { configured: boolean; source: DesktopKeySource }
+  >;
+
   interface DesktopStatus {
     version: string;
     mode: "development" | "preview" | "production" | "portable";
@@ -14,8 +29,9 @@ declare global {
     shortcut: string;
     shortcutRegistered: boolean;
     apiKeyConfigured: boolean;
-    apiKeySource: "saved" | "environment" | "env-file" | "none";
+    apiKeySource: DesktopKeySource;
     apiKeyEncrypted: boolean | null;
+    cloudKeyStatuses?: DesktopCloudKeyStatusMap;
   }
 
   interface DesktopKeyResult {
@@ -104,6 +120,17 @@ declare global {
     /** Re-run Gemini AI Vision on the latest retained crop in main process. */
     rereadOcrJob: () => Promise<DesktopOcrJobSnapshot | null>;
 
+    /** Run Desktop OCR pipeline (Windows OCR / Auto / Gemini + disk cache) on uploaded image bytes. */
+    runOcrOnImageBuffer?: (
+      bytes: Uint8Array,
+      mimeType: string
+    ) => Promise<{
+      ok: boolean;
+      job?: DesktopOcrJobSnapshot;
+      fallbackToHttp?: boolean;
+      error?: string;
+    }>;
+
     /** Clear only the app's own persistent OCR image-text cache file (no arguments/paths). */
     clearOcrCache?: () => Promise<{ ok: boolean; error?: string }>;
 
@@ -142,6 +169,15 @@ declare global {
 
     /** Remove the saved Gemini API key. */
     clearGeminiApiKey: () => Promise<DesktopKeyResult>;
+
+    /** Save a non-Gemini Cloud AI API key (DPAPI encrypted, write-only from renderer). */
+    setCloudApiKey?: (
+      provider: DesktopCloudProviderId,
+      key: string
+    ) => Promise<DesktopKeyResult>;
+
+    /** Remove a saved non-Gemini Cloud AI API key. */
+    clearCloudApiKey?: (provider: DesktopCloudProviderId) => Promise<DesktopKeyResult>;
 
     /** Open the user data folder in Explorer. */
     openUserDataFolder: () => Promise<void>;

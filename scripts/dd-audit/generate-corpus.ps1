@@ -1,4 +1,4 @@
-﻿param(
+param(
   [string]$OutDir = (Join-Path $env:TEMP "kotoba-dd-audit")
 )
 

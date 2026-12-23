@@ -778,6 +778,11 @@ test("translate route dispatches local requests without calling Gemini and prese
       translateCore: async () => { calls.push("gemini"); return data; },
       translateText: async () => { calls.push("gemini-vocab"); return vocab; },
     },
+    "@/lib/cloud-llm": {
+      classifyCloudLlmError: () => ({ code: "CLOUD_AI_UPSTREAM_ERROR", httpStatus: 502, userMessage: "err" }),
+      translateCoreCloud: async () => { calls.push("cloud"); return data; },
+      translateVocabularyCloud: async () => { calls.push("cloud-vocab"); return vocab; },
+    },
     "@/lib/local-llm": {
       classifyLocalLlmError: local.classifyLocalLlmError,
       translateCoreLocal: async () => {

@@ -24,8 +24,25 @@ export const VOCABULARY_LENGTH_ERROR_MESSAGE =
  * Supports both new standard contract (sourceLanguage, targetLanguage, task, context)
  * and backward-compatible legacy payload (language).
  */
-export const TranslationProviderEnum = z.enum(["gemini", "local"]);
-export const LocalAiRequestConfigSchema = z.object({ baseUrl: z.string().trim().min(1), model: z.string().trim().min(1).max(200) });
+export const TranslationProviderEnum = z.enum(["gemini", "local", "cloud"]);
+export const CloudProviderPresetEnum = z.enum([
+  "openai",
+  "openrouter",
+  "groq",
+  "deepseek",
+  "anthropic",
+  "custom",
+]);
+export type CloudProviderPresetType = z.infer<typeof CloudProviderPresetEnum>;
+export const LocalAiRequestConfigSchema = z.object({
+  baseUrl: z.string().trim().min(1),
+  model: z.string().trim().min(1).max(200),
+});
+export const CloudAiRequestConfigSchema = z.object({
+  preset: CloudProviderPresetEnum,
+  model: z.string().trim().min(1, "กรุณาระบุชื่อโมเดล AI").max(200),
+  baseUrl: z.string().trim().max(512).optional(),
+});
 
 export const TranslationRequestSchema = z
   .object({
@@ -39,6 +56,7 @@ export const TranslationRequestSchema = z
       ),
     provider: TranslationProviderEnum.default("gemini"),
     localConfig: LocalAiRequestConfigSchema.optional(),
+    cloudConfig: CloudAiRequestConfigSchema.optional(),
     sourceLanguage: SourceLanguageChoiceEnum.optional(),
     language: SourceLanguageChoiceEnum.optional(),
     targetLanguage: TargetLanguageEnum.optional().default("Thai"),
@@ -52,6 +70,9 @@ export const TranslationRequestSchema = z
     if (val.provider === "local" && !val.localConfig) {
       ctx.addIssue({ code: "custom", path: ["localConfig"], message: "กรุณาระบุการตั้งค่า Local AI" });
     }
+    if (val.provider === "cloud" && !val.cloudConfig) {
+      ctx.addIssue({ code: "custom", path: ["cloudConfig"], message: "กรุณาระบุการตั้งค่าผู้ให้บริการ Cloud AI" });
+    }
     const effectiveTask = val.task ?? "translation";
     if (effectiveTask === "vocabulary" && val.text.length > MAX_VOCABULARY_TEXT_LENGTH) {
       ctx.addIssue({
@@ -64,6 +85,7 @@ export const TranslationRequestSchema = z
   .transform((val) => ({
     provider: val.provider,
     localConfig: val.localConfig,
+    cloudConfig: val.cloudConfig,
     text: val.text,
     sourceLanguage: (val.sourceLanguage ?? val.language ?? "auto") as SourceLanguageChoiceType,
     targetLanguage: val.targetLanguage,
@@ -157,6 +179,7 @@ export const TranslationSuccessResponseSchema = z.object({
   success: z.literal(true),
   data: TranslationDataSchema,
   provider: TranslationProviderEnum.optional(),
+  cloudPreset: CloudProviderPresetEnum.optional(),
   modelUsed: z.string().optional(),
   // backward-compatibility field for older components expecting { result }
   result: z.unknown().optional(),

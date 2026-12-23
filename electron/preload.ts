@@ -1,5 +1,9 @@
 import { contextBridge, ipcRenderer } from "electron";
 
+type CloudKeyProviderId = "openai" | "openrouter" | "groq" | "deepseek" | "anthropic" | "custom";
+type CloudKeySource = "saved" | "environment" | "env-file" | "none";
+type CloudKeyStatusMap = Record<CloudKeyProviderId, { configured: boolean; source: CloudKeySource }>;
+
 interface DesktopStatus {
   version: string;
   mode: "development" | "preview" | "production" | "portable";
@@ -14,6 +18,7 @@ interface DesktopStatus {
   apiKeyConfigured: boolean;
   apiKeySource: "saved" | "environment" | "env-file" | "none";
   apiKeyEncrypted: boolean | null;
+  cloudKeyStatuses?: CloudKeyStatusMap;
 }
 
 type KeyResult = { ok: boolean; error?: string; status?: DesktopStatus };
@@ -110,6 +115,13 @@ contextBridge.exposeInMainWorld("electronAPI", {
   rereadOcrJob: (): Promise<OcrJobSnapshot | null> =>
     ipcRenderer.invoke("reread-ocr-job"),
 
+  /** Run Desktop OCR pipeline (Windows OCR / Auto / Gemini + disk cache) on uploaded image bytes. */
+  runOcrOnImageBuffer: (
+    bytes: Uint8Array,
+    mimeType: string
+  ): Promise<{ ok: boolean; job?: OcrJobSnapshot; fallbackToHttp?: boolean; error?: string }> =>
+    ipcRenderer.invoke("run-ocr-on-image-buffer", bytes, mimeType),
+
   /** Clear only the app's own persistent OCR image-text cache file (no arguments/paths). */
   clearOcrCache: (): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke("clear-ocr-cache"),
@@ -171,6 +183,14 @@ contextBridge.exposeInMainWorld("electronAPI", {
   /** Remove the saved Gemini API key. */
   clearGeminiApiKey: (): Promise<KeyResult> =>
     ipcRenderer.invoke("clear-gemini-api-key"),
+
+  /** Save a non-Gemini Cloud AI API key (DPAPI encrypted, write-only from renderer). */
+  setCloudApiKey: (provider: CloudKeyProviderId, key: string): Promise<KeyResult> =>
+    ipcRenderer.invoke("set-cloud-api-key", provider, key),
+
+  /** Remove a saved non-Gemini Cloud AI API key. */
+  clearCloudApiKey: (provider: CloudKeyProviderId): Promise<KeyResult> =>
+    ipcRenderer.invoke("clear-cloud-api-key", provider),
 
   /** Open the user data folder in Explorer. */
   openUserDataFolder: (): Promise<void> =>

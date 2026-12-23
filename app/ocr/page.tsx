@@ -48,13 +48,17 @@ import {
   resolveLocalTranslationLookupAsync,
 } from "@/lib/translation-lookup";
 import { getLocalAiSettings } from "@/lib/local-ai-settings";
+import { getCloudAiSettings, type NonGeminiCloudProviderId } from "@/lib/cloud-ai-settings";
 import {
   LOCAL_AI_ESCALATE_GEMINI_LABEL,
   LOCAL_AI_RETRY_GEMINI_LABEL,
+  buildCloudAiBadgeText,
   buildLocalAiBadgeText,
   buildTranslateRequestPayload,
+  extractCloudFromCacheKey,
   extractModelFromCacheKey,
   resolveLocalAiRouting,
+  type CloudRouteConfig,
   type RequestedTranslationProvider,
   type TranslationDisplaySource,
 } from "@/lib/local-ai-ui";
@@ -64,6 +68,14 @@ import {
   computeBlobFingerprint,
   computeCanvasFingerprint,
 } from "@/lib/image-hash";
+import {
+  preprocessCanvasForOcr,
+  preprocessImageFileForOcr,
+} from "@/lib/ocr-image-preprocess";
+import {
+  lookupWebOcrCacheAsync,
+  storeWebOcrCacheAsync,
+} from "@/lib/ocr-cache-db";
 
 type Mode = "screen" | "upload" | "extractor";
 
@@ -126,6 +138,10 @@ export default function OcrPage() {
   const [translationData, setTranslationData] = useState<TranslationData | null>(null);
   const [translationSource, setTranslationSource] = useState<TranslationDisplaySource | null>(null);
   const [localAiModel, setLocalAiModel] = useState<string | null>(null);
+  const [cloudAiInfo, setCloudAiInfo] = useState<{
+    preset: NonGeminiCloudProviderId;
+    model: string;
+  } | null>(null);
   const [retryGeminiParams, setRetryGeminiParams] = useState<TranslationCacheKeyParams | null>(null);
   const [dictionaryMeta, setDictionaryMeta] = useState<DictionaryHitMeta | null>(null);
   const [vocabResult, setVocabResult] = useState<TranslationResult | null>(null);
@@ -375,6 +391,7 @@ export default function OcrPage() {
     setTranslationData(null);
     setTranslationSource(null);
     setLocalAiModel(null);
+    setCloudAiInfo(null);
     setRetryGeminiParams(null);
     setDictionaryMeta(null);
     setVocabResult(null);
@@ -553,21 +570,36 @@ export default function OcrPage() {
         );
       }
 
-      // Convert cropped canvas to PNG blob before releasing croppedCanvas
-      let blob: Blob | null = null;
+      // Downscale oversized crops (<= 1280 px) & smart PNG/JPEG encode before releasing croppedCanvas
+      let preprocessed: Awaited<ReturnType<typeof preprocessCanvasForOcr>> | null = null;
       try {
-        blob = await new Promise<Blob | null>((resolve) =>
-          croppedCanvas.toBlob((b) => resolve(b), "image/png")
-        );
+        preprocessed = await preprocessCanvasForOcr(croppedCanvas, {
+          baseName: "cropped-screen-region",
+        });
       } finally {
         releaseCanvasResource(croppedCanvas);
       }
 
       if (!isCurrentOcrRequest(requestId, controller)) return;
-      if (!blob) throw new Error("ไม่สามารถแปลงภาพสำหรับ OCR ได้");
+      if (!preprocessed?.blob) throw new Error("ไม่สามารถแปลงภาพสำหรับ OCR ได้");
+
+      // Persistent IndexedDB exact-SHA-256 Web OCR cache (0 Token on identical re-capture)
+      const cachedHit = await lookupWebOcrCacheAsync(
+        preprocessed.blob,
+        preprocessed.width,
+        preprocessed.height
+      );
+      if (!isCurrentOcrRequest(requestId, controller)) return;
+      if (cachedHit) {
+        setLastElectronJobMeta(null);
+        resetDirectTranslationState();
+        setText(cachedHit.text);
+        setModalText(cachedHit.text);
+        return;
+      }
 
       const formData = new FormData();
-      formData.append("image", blob, "cropped-screen-region.png");
+      formData.append("image", preprocessed.blob, preprocessed.filename);
 
       const res = await fetch("/api/ocr", {
         method: "POST",
@@ -589,6 +621,12 @@ export default function OcrPage() {
       }
 
       if (!isCurrentOcrRequest(requestId, controller)) return;
+      void storeWebOcrCacheAsync(
+        preprocessed.blob,
+        preprocessed.width,
+        preprocessed.height,
+        extracted
+      );
       // Update textarea and open result modal
       setLastElectronJobMeta(null);
       resetDirectTranslationState();
@@ -706,8 +744,67 @@ export default function OcrPage() {
         );
       }
 
+      // On Electron Desktop, route uploaded images through the main-process OCR pipeline
+      // (respects user's ocrEngine: Auto / Windows OCR / Gemini + persistent ocr-cache.json + 1-click AI re-read).
+      const electronRunUploadOcr =
+        typeof window !== "undefined" ? window.electronAPI?.runOcrOnImageBuffer : undefined;
+      if (typeof electronRunUploadOcr === "function") {
+        let uploadBlob: Blob = imageFile;
+        let uploadMime = imageFile.type || "image/png";
+        // Electron nativeImage natively decodes PNG/JPEG; transcode WEBP to PNG first.
+        if (uploadMime === "image/webp") {
+          const converted = await preprocessImageFileForOcr(imageFile, { forcePng: true });
+          if (!isCurrentOcrRequest(requestId, controller)) return;
+          uploadBlob = converted.blob;
+          uploadMime = "image/png";
+        }
+        const bytes = new Uint8Array(await uploadBlob.arrayBuffer());
+        if (!isCurrentOcrRequest(requestId, controller)) return;
+
+        const ipcRes = await electronRunUploadOcr(bytes, uploadMime);
+        if (!isMountedRef.current || controller.signal.aborted) return;
+
+        if (ipcRes?.ok && ipcRes.job) {
+          // Hand off lifecycle to the existing onOcrJobUpdated subscription; bump requestId
+          // so the `finally` block never clears `isOcrLoading` while the Electron job runs.
+          if (ocrRequestIdRef.current === requestId) {
+            ocrRequestIdRef.current += 1;
+            ocrAbortControllerRef.current = null;
+          }
+          if (!handledElectronOcrJobIds.has(ipcRes.job.id)) {
+            activeElectronJobIdRef.current = ipcRes.job.id;
+          }
+          clearUploadedImage();
+          return;
+        }
+        if (!isCurrentOcrRequest(requestId, controller)) return;
+        if (!ipcRes?.fallbackToHttp) {
+          throw new Error(ipcRes?.error || "อ่านข้อความจากรูปภาพไม่สำเร็จ");
+        }
+      }
+
+      // Web mode (or Electron fallback): clamp oversized uploads (<= 1280 px) & smart PNG/JPEG encode
+      const preprocessed = await preprocessImageFileForOcr(imageFile);
+      if (!isCurrentOcrRequest(requestId, controller)) return;
+
+      // Persistent IndexedDB exact-SHA-256 Web OCR cache (0 Token on identical re-upload)
+      const cachedHit = await lookupWebOcrCacheAsync(
+        preprocessed.blob,
+        preprocessed.width,
+        preprocessed.height
+      );
+      if (!isCurrentOcrRequest(requestId, controller)) return;
+      if (cachedHit) {
+        setLastElectronJobMeta(null);
+        resetDirectTranslationState();
+        setText(cachedHit.text);
+        setModalText(cachedHit.text);
+        clearUploadedImage();
+        return;
+      }
+
       const formData = new FormData();
-      formData.append("image", imageFile);
+      formData.append("image", preprocessed.blob, preprocessed.filename);
       const res = await fetch("/api/ocr", {
         method: "POST",
         body: formData,
@@ -726,6 +823,12 @@ export default function OcrPage() {
         throw new Error("ไม่พบข้อความที่อ่านได้ในรูปภาพที่เลือก กรุณาลองเลือกรูปภาพใหม่");
       }
       if (!isCurrentOcrRequest(requestId, controller)) return;
+      void storeWebOcrCacheAsync(
+        preprocessed.blob,
+        preprocessed.width,
+        preprocessed.height,
+        extracted
+      );
       setLastElectronJobMeta(null);
       resetDirectTranslationState();
       setText(extracted);
@@ -766,7 +869,7 @@ export default function OcrPage() {
     forcedLang: "Japanese" | "English" | "auto" = "auto",
     options?: {
       forceRefresh?: boolean;
-      forceProvider?: "gemini";
+      forceProvider?: "gemini" | "cloud";
       capturedParams?: TranslationCacheKeyParams;
     }
   ) {
@@ -802,11 +905,14 @@ export default function OcrPage() {
     setVocabResult(null);
     setDictionaryMeta(null);
     setLocalAiModel(null);
+    setCloudAiInfo(null);
     setRetryGeminiParams(null);
 
     const localAiSettings = getLocalAiSettings();
+    const cloudAiSettings = getCloudAiSettings();
     const routing = resolveLocalAiRouting(localAiSettings, {
       forceProvider: options?.forceProvider,
+      cloudSettings: cloudAiSettings,
     });
 
     // forceRefresh === true bypasses Saved Text, Cache v2, and Local Dictionary entirely
@@ -854,6 +960,8 @@ export default function OcrPage() {
           setVocabResult(null);
           return;
         }
+        const cachedCloud =
+          localHit.source === "cache" ? extractCloudFromCacheKey(matchedCacheModel) : null;
         lastDirectTranslateParamsRef.current = requestParams;
         setTranslating(false);
         setTranslationData(localHit.data);
@@ -861,12 +969,16 @@ export default function OcrPage() {
         setLocalAiModel(
           localHit.source === "cache" ? extractModelFromCacheKey(matchedCacheModel) : null
         );
+        setCloudAiInfo(
+          cachedCloud ? { preset: cachedCloud.provider, model: cachedCloud.model } : null
+        );
         setDictionaryMeta(null);
         return;
       }
       setTranslationData(null);
       setTranslationSource(null);
       setLocalAiModel(null);
+      setCloudAiInfo(null);
       setDictionaryMeta(null);
     }
 
@@ -883,10 +995,12 @@ export default function OcrPage() {
 
     const executeDirectFetch = async (
       provider: RequestedTranslationProvider,
-      localConfig?: { baseUrl: string; model: string }
+      localConfig?: { baseUrl: string; model: string },
+      cloudConfig?: CloudRouteConfig
     ): Promise<{
       parsedData: TranslationData;
       provider: RequestedTranslationProvider;
+      cloudPreset: NonGeminiCloudProviderId | null;
       modelUsed: string | null;
     } | null> => {
       const res = await fetch("/api/translate", {
@@ -900,6 +1014,7 @@ export default function OcrPage() {
             task: "translation",
             provider,
             localConfig,
+            cloudConfig,
           })
         ),
         signal: controller.signal,
@@ -920,7 +1035,7 @@ export default function OcrPage() {
             (provider === "local"
               ? "ไม่สามารถแปลข้อความด้วย Local AI ได้ กรุณาตรวจสอบ Ollama / LM Studio"
               : res.status === 429
-                ? "โควตาการเรียกใช้ Gemini API เต็มชั่วคราว กรุณารอสักครู่ (พจนานุกรมในเครื่องยังใช้งานได้)"
+                ? "โควตาการเรียกใช้ AI API เต็มชั่วคราว กรุณารอสักครู่ (พจนานุกรมในเครื่องยังใช้งานได้)"
                 : "แปลข้อความไม่สำเร็จ")
         );
       }
@@ -931,30 +1046,40 @@ export default function OcrPage() {
       }
 
       const resolvedProvider: RequestedTranslationProvider =
-        body.provider === "local" ? "local" : provider;
+        body.provider === "local" ? "local" : body.provider === "cloud" ? "cloud" : provider;
       const modelUsed =
         typeof body.modelUsed === "string" && body.modelUsed.trim()
           ? body.modelUsed.trim()
-          : (localConfig?.model ?? null);
+          : (localConfig?.model ?? cloudConfig?.model ?? null);
+      const cloudPreset: NonGeminiCloudProviderId | null =
+        resolvedProvider === "cloud"
+          ? ((body.cloudPreset as NonGeminiCloudProviderId | undefined) ?? cloudConfig?.preset ?? null)
+          : null;
 
-      return { parsedData: parsedData.data, provider: resolvedProvider, modelUsed };
+      return { parsedData: parsedData.data, provider: resolvedProvider, cloudPreset, modelUsed };
     };
 
     try {
       let resolved: {
         parsedData: TranslationData;
         provider: RequestedTranslationProvider;
+        cloudPreset: NonGeminiCloudProviderId | null;
         modelUsed: string | null;
       } | null = null;
 
       try {
-        resolved = await executeDirectFetch(routing.provider, routing.localConfig);
+        resolved = await executeDirectFetch(
+          routing.provider,
+          routing.localConfig,
+          routing.cloudConfig
+        );
       } catch (localErr) {
         if (isAbortError(localErr, controller)) {
           return;
         }
         if (routing.provider === "local" && routing.fallbackToGemini) {
-          resolved = await executeDirectFetch("gemini");
+          const fbProvider = routing.fallbackProvider ?? "gemini";
+          resolved = await executeDirectFetch(fbProvider, undefined, routing.fallbackCloudConfig);
         } else {
           if (
             routing.provider === "local" &&
@@ -971,9 +1096,14 @@ export default function OcrPage() {
         return;
       }
 
-      // Race-safe cache write using params captured before the request,
-      // isolating Local AI responses under model="local:<model>" and Gemini under model="".
-      const effectiveCacheModel = resolved.provider === "local" ? routing.cacheWriteModel : "";
+      const effectiveCacheModel =
+        resolved.provider === "local"
+          ? routing.cacheWriteModel
+          : resolved.provider === "cloud"
+            ? (routing.provider === "cloud"
+                ? routing.cacheWriteModel
+                : (routing.fallbackCacheWriteModel ?? ""))
+            : "";
       const cacheWriteParams = resolveCacheWriteParams(
         { ...requestParams, model: effectiveCacheModel },
         resolved.parsedData
@@ -986,8 +1116,19 @@ export default function OcrPage() {
 
       lastDirectTranslateParamsRef.current = { ...cacheWriteParams, model: "" };
       setTranslationData(resolved.parsedData);
-      setTranslationSource(resolved.provider === "local" ? "local-ai" : null);
+      setTranslationSource(
+        resolved.provider === "local"
+          ? "local-ai"
+          : resolved.provider === "cloud"
+            ? "cloud-ai"
+            : null
+      );
       setLocalAiModel(resolved.provider === "local" ? resolved.modelUsed : null);
+      setCloudAiInfo(
+        resolved.provider === "cloud" && resolved.cloudPreset
+          ? { preset: resolved.cloudPreset, model: resolved.modelUsed ?? "" }
+          : null
+      );
       setRetryGeminiParams(null);
       setDictionaryMeta(null);
     } catch (err) {
@@ -1027,13 +1168,13 @@ export default function OcrPage() {
       model: "",
       promptVersion: TRANSLATION_CACHE_PROMPT_VERSION,
     };
-    const shouldEscalateToGemini =
+    const shouldEscalateToCloud =
       translationSource === "dictionary" ||
       translationSource === "local-ai" ||
       (translationSource === "cache" && localAiModel !== null);
     void runDirectTranslate(baseParams.sourceLanguage, {
       forceRefresh: true,
-      ...(shouldEscalateToGemini ? { forceProvider: "gemini" as const } : {}),
+      ...(shouldEscalateToCloud ? { forceProvider: "cloud" as const } : {}),
       capturedParams: baseParams,
     });
   }
@@ -1571,18 +1712,27 @@ export default function OcrPage() {
                         : translationSource === "local-ai" ||
                             (translationSource === "cache" && localAiModel !== null)
                           ? "inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border bg-teal-500/10 text-teal-700 dark:text-teal-300 border-teal-500/30"
-                          : "inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30"
+                          : translationSource === "cloud-ai" ||
+                              (translationSource === "cache" && cloudAiInfo !== null)
+                            ? "inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-500/30"
+                            : "inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30"
                     }
                   >
                     {translationSource === "dictionary"
                       ? (dictView?.badgeText ?? "จากพจนานุกรมในเครื่อง (0 Token)")
                       : translationSource === "local-ai"
                         ? buildLocalAiBadgeText(localAiModel)
-                        : translationSource === "saved"
-                          ? "จากคลังที่บันทึกไว้"
-                          : localAiModel !== null
-                            ? buildLocalAiBadgeText(localAiModel, { fromCache: true })
-                            : "จากแคช (0 Token)"}
+                        : translationSource === "cloud-ai" && cloudAiInfo
+                          ? buildCloudAiBadgeText(cloudAiInfo.preset, cloudAiInfo.model)
+                          : translationSource === "saved"
+                            ? "จากคลังที่บันทึกไว้"
+                            : localAiModel !== null
+                              ? buildLocalAiBadgeText(localAiModel, { fromCache: true })
+                              : cloudAiInfo !== null
+                                ? buildCloudAiBadgeText(cloudAiInfo.preset, cloudAiInfo.model, {
+                                    fromCache: true,
+                                  })
+                                : "จากแคช (0 Token)"}
                   </span>
                   {dictView?.deinflectionPill && (
                     <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] border bg-indigo-500/5 text-indigo-700/90 dark:text-indigo-200/90 border-indigo-500/20">

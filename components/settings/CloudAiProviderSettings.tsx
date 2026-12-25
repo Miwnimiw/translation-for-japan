@@ -188,6 +188,59 @@ export default function CloudAiProviderSettings({
     setTestResult(null);
   }
 
+  async function runConnectionTest(
+    preset: NonGeminiCloudProviderId,
+    model: string,
+    customBaseUrl: string
+  ) {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    const meta = CLOUD_PROVIDER_PRESETS[preset];
+    setTestingConn(true);
+    setTestResult(null);
+    try {
+      const res = await fetch("/api/cloud-llm/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "test",
+          preset,
+          model,
+          ...(preset === "custom" ? { baseUrl: customBaseUrl } : {}),
+        }),
+        signal: controller.signal,
+      });
+      const data = await res.json().catch(() => null);
+      if (!isMountedRef.current || controller.signal.aborted) return;
+
+      if (res.ok && data?.success && data?.connected) {
+        if (Array.isArray(data.availableModels) && data.availableModels.length > 0) {
+          setFetchedModels(data.availableModels);
+        }
+        setTestResult({
+          ok: true,
+          text: data.message || `เชื่อมต่อ ${meta.badgeLabel} สำเร็จ`,
+        });
+      } else {
+        setTestResult({
+          ok: false,
+          text: data?.error?.message || "ไม่สามารถเชื่อมต่อผู้ให้บริการ AI ได้",
+        });
+      }
+    } catch (err) {
+      if (!isMountedRef.current || controller.signal.aborted) return;
+      setTestResult({
+        ok: false,
+        text: err instanceof Error ? err.message : "เชื่อมต่อไม่สำเร็จ",
+      });
+    } finally {
+      if (isMountedRef.current) setTestingConn(false);
+      if (abortRef.current === controller) abortRef.current = null;
+    }
+  }
+
   async function handleSaveCloudKey() {
     const cleaned = cloudKeyInput.replace(/[\u200B-\u200D\uFEFF]/g, "").trim();
     if (!activeNonGemini || !window.electronAPI?.setCloudApiKey || !cleaned) return;
@@ -205,6 +258,15 @@ export default function CloudAiProviderSettings({
           text: `บันทึก API Key สำหรับ ${activeMeta.badgeLabel} แล้ว (เข้ารหัส DPAPI)`,
         });
         void refreshServerKeyStatuses();
+        const canAutoTest =
+          activeNonGemini !== "custom" || Boolean(settings.customBaseUrl.trim());
+        if (canAutoTest) {
+          void runConnectionTest(
+            activeNonGemini,
+            settings.models[activeNonGemini],
+            settings.customBaseUrl
+          );
+        }
       } else {
         setCloudKeyMessage({ ok: false, text: res.error || "บันทึก API Key ไม่สำเร็จ" });
       }
@@ -247,51 +309,11 @@ export default function CloudAiProviderSettings({
 
   async function handleTestConnection() {
     if (!activeNonGemini || testingConn) return;
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    setTestingConn(true);
-    setTestResult(null);
-    try {
-      const res = await fetch("/api/cloud-llm/test", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "test",
-          preset: activeNonGemini,
-          model: settings.models[activeNonGemini],
-          ...(activeNonGemini === "custom" ? { baseUrl: settings.customBaseUrl } : {}),
-        }),
-        signal: controller.signal,
-      });
-      const data = await res.json().catch(() => null);
-      if (!isMountedRef.current || controller.signal.aborted) return;
-
-      if (res.ok && data?.success && data?.connected) {
-        if (Array.isArray(data.availableModels) && data.availableModels.length > 0) {
-          setFetchedModels(data.availableModels);
-        }
-        setTestResult({
-          ok: true,
-          text: data.message || `เชื่อมต่อ ${activeMeta.badgeLabel} สำเร็จ`,
-        });
-      } else {
-        setTestResult({
-          ok: false,
-          text: data?.error?.message || "ไม่สามารถเชื่อมต่อผู้ให้บริการ AI ได้",
-        });
-      }
-    } catch (err) {
-      if (!isMountedRef.current || controller.signal.aborted) return;
-      setTestResult({
-        ok: false,
-        text: err instanceof Error ? err.message : "เชื่อมต่อไม่สำเร็จ",
-      });
-    } finally {
-      if (isMountedRef.current) setTestingConn(false);
-      if (abortRef.current === controller) abortRef.current = null;
-    }
+    await runConnectionTest(
+      activeNonGemini,
+      settings.models[activeNonGemini],
+      settings.customBaseUrl
+    );
   }
 
   async function handleFetchModels() {
@@ -569,6 +591,17 @@ export default function CloudAiProviderSettings({
                     type="password"
                     value={cloudKeyInput}
                     onChange={(e) => setCloudKeyInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (
+                        e.key === "Enter" &&
+                        !e.nativeEvent.isComposing &&
+                        !cloudKeyBusy &&
+                        cloudKeyInput.trim()
+                      ) {
+                        e.preventDefault();
+                        void handleSaveCloudKey();
+                      }
+                    }}
                     placeholder={
                       activeKeyStatus.configured
                         ? "ใส่คีย์ใหม่เพื่อแทนที่คีย์เดิม"

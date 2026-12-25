@@ -1124,7 +1124,8 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
           "คีย์ลัดซ้ำกับโปรแกรมอื่นที่เปิดอยู่ (ในหมวด Desktop App จะขึ้นว่า “ถูกโปรแกรมอื่นใช้งานอยู่”)",
         ],
         fixes: [
-          "ตรวจสอบสถานะคีย์ลัดในหมวด “Desktop App” และปิดโปรแกรมที่แย่งคีย์ลัด หรือเปิดหน้า Text Extractor แล้วกดปุ่ม “Capture Screen Text” จากในแอปแทน",
+          "ไปที่หมวด “Desktop App” → “ตั้งค่าคีย์ลัด (Keybinds)” แล้วคลิกที่ปุ่มคีย์ลัดเพื่อกดตั้งปุ่มใหม่ได้ทันที (เช่น Alt+Q หรือ F8) หรือกดรีเซ็ตกลับเป็นค่าเริ่มต้น",
+          "หรือเปิดหน้า Text Extractor แล้วกดปุ่ม “Capture Screen Text” จากในแอปแทน",
         ],
         action: {
           key: "guide.trouble.action-shortcut",

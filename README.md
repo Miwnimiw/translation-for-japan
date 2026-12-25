@@ -1,163 +1,176 @@
-# 言葉 Kotoba — Japanese & English → Thai Learning App
+# 言葉 Kotoba — Japanese & English → Thai Desktop & Web Translator
 
-A full-stack Next.js app that translates Japanese and English into Thai using the
-**Google Gemini API**, explains vocabulary the way a language teacher would (readings,
-kanji breakdowns, usage notes, natural example sentences), reads text out of images
-(OCR), and lets you save words and review them as flashcards — all stored locally in
-your browser.
+**Kotoba** (`v1.0.1`) is an offline-first **Windows Desktop (Electron)** and **Web (Next.js)** application for translating Japanese and English into natural Thai, learning vocabulary & grammar, capturing screen text via hybrid OCR, and reviewing saved words with flashcards.
 
-## 1. Tech stack
+---
 
-- **Next.js 14 (App Router) + React 18 + TypeScript**
-- **Tailwind CSS**
-- **Google Gemini API** (`@google/generative-ai`, model `gemini-2.0-flash`) — called
-  only from server-side API routes
-- **Lucide Icons**
-- **localStorage** for vocabulary, saved text, flashcards and settings (no backend DB)
+## 1. Key Features
 
-## 2. Setup
+### Zero-Token Offline Stack (Runs Before Cloud AI)
+- **Local Offline Dictionary (IndexedDB + Deinflection):**
+  - Ships with a curated **Starter Pack (572 words)** pre-seeded automatically.
+  - Includes **5 bundled, zero-duplicate JMdict Japanese–Thai packs (`227,829` words)** compressed to `~13.4 MB` total inside the app — installable in 1 click via **Settings → พจนานุกรมในเครื่อง → `ดาวน์โหลด Pack`** (no internet required), bringing total offline lookup coverage to **228,401 unique entries** (`0` duplicates).
+  - Supports Japanese verb/adjective deinflection, English lemmatization, per-pack enable/disable, custom `.json` pack import (up to `50,000` entries / `25 MB` per pack), and an offline test lookup tool.
+- **Persistent Translation Cache (IndexedDB v2):** Configurable LRU cap & TTL, hit telemetry, inspector modal, and JSON export/import.
+- **Local AI Mode (Ollama / LM Studio):** Connect to a local LLM on `localhost` for 0-token sentence translation and vocabulary analysis with optional cloud fallback.
+
+### Translation & Language Learning
+- **Multi-Provider Cloud AI:** Switch seamlessly between **Google Gemini** (`@google/genai`, default `gemini-flash-lite-latest` on `v1beta`), **OpenAI**, **OpenRouter**, **Groq**, **DeepSeek**, **Claude (Anthropic)**, and **Custom OpenAI-Compatible HTTPS** endpoints.
+- **Session Context Mode:** Optional 3-sentence rolling context for consistent pronouns, register, and dialogue continuity.
+- **Deep Vocabulary & Grammar Breakdown:** Contextual hiragana readings, kanji breakdown, grammar points, usage/register notes, related words, and native example sentences.
+- **Saved Text & Flashcards:** Save translations/vocabulary intentionally, search & filter, and study with flip flashcards (furigana toggle, shuffle, known tracking).
+
+### Desktop App, Hybrid OCR & Customization
+- **Windows Desktop App (`Kotoba-Setup.exe`):** Electron 45 shell bundling a loopback-only Next.js standalone server (`http://127.0.0.1:3399`), system tray integration, and isolated user data profiles (`%APPDATA%\Kotoba`).
+- **Native Screen-Region Capture & Hybrid OCR:**
+  - Press `Ctrl+Shift+E` (customizable) anywhere on Windows to capture a screen region.
+  - Default **`Auto (Hybrid)`** engine tries **Windows WinRT OCR** (offline, 0 quota) first and automatically falls back to **Gemini AI Vision** when needed, with 1-click **"อ่านใหม่ด้วย Gemini AI"**.
+  - Client & Electron image preprocessing (`≤1280px` clamp, auto-trim whitespace, lossless PNG ≤120 KB / JPEG q=0.90) + persistent OCR image cache.
+- **Minecraft-Style Custom Keybinds:** Rebind both OS-wide global shortcuts (Screen Capture, Show/Hide Window) and in-app shortcuts (navigation, OCR, flashcards, Settings) from **Settings → Desktop App**.
+- **Personalization & Built-In User Guide:** Theme & motion controls plus a searchable in-app User Guide.
+
+---
+
+## 2. Tech Stack
+
+- **Frontend / App:** Next.js 14 (App Router, `output: "standalone"`), React 18, TypeScript 5, Tailwind CSS, Lucide Icons
+- **Desktop Runtime:** Electron 45, `electron-builder` (Windows NSIS installer & Portable)
+- **AI & Validation:** `@google/genai` (default `gemini-flash-lite-latest`, `v1beta`), native HTTPS clients for OpenAI-compatible & Anthropic APIs, Zod v4
+- **Offline Storage:** IndexedDB (Local Dictionary, Translation Cache v2, Web OCR Cache) + `localStorage` (Saved Text, Flashcards, UI settings)
+- **Windows OCR:** Native WinRT OCR PowerShell worker (`electron/resources/win-ocr-worker.ps1`)
+- **Testing:** Built-in Node.js test runner (`node:test`) with cross-platform test discovery (`scripts/run-unit-tests.mjs`)
+
+---
+
+## 3. Setup & Development
 
 ### Requirements
-- Node.js 18.18+ (Node 20 LTS recommended)
-- A free Gemini API key from [Google AI Studio](https://aistudio.google.com/app/apikey)
+- **Node.js 20+** (tested on Node 20, 22, and 26; Windows 10/11 required for Electron packaging and Windows WinRT OCR)
+- Optional: a Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey) or an API key from OpenAI / OpenRouter / Groq / DeepSeek / Anthropic (or Ollama / LM Studio for 100% local offline use)
 
-### Install & run
+### Install & Configure
 
 ```bash
 npm install
 cp .env.local.example .env.local
-# open .env.local and paste your real key:
-#   GEMINI_API_KEY=AIza...
-npm run dev
 ```
 
-Open http://localhost:3000.
+Edit `.env.local` (for web/dev mode):
 
-### API key security
-
-- The key lives **only** in `.env.local` (git-ignored) and is read with
-  `process.env.GEMINI_API_KEY` inside server-only files: `lib/gemini.ts` and the three
-  route handlers under `app/api/*/route.ts`.
-- It is **never** sent to the browser: it is not prefixed `NEXT_PUBLIC_`, not imported
-  into any `"use client"` component, and the Settings page only shows a connectivity
-  status (`connected` / `disconnected`), never the key value.
-- All client → server calls go through `/api/translate`, `/api/ocr`, and `/api/status`,
-  which validate input before calling Gemini.
-
-## 3. Architecture
-
+```env
+GEMINI_API_KEY=your_gemini_api_key_here
+GEMINI_MODEL=gemini-flash-lite-latest
 ```
+
+Optional non-Gemini provider environment variables for web/dev mode: `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY`, `CUSTOM_AI_API_KEY`.
+
+### Common Commands
+
+| Command | Description |
+| --- | --- |
+| `npm run dev` | Start Next.js web dev server at `http://localhost:3000` |
+| `npm run electron:dev` | Run Next.js (`localhost:3399`) + Electron desktop app in development mode (`%APPDATA%\Kotoba-Dev`) |
+| `npm run electron:preview` | Run Electron against the local production build (`npm run build` first) |
+| `npm run build` | Build Next.js production bundle and prepare `.next/standalone` |
+| `npm run dist:win` | Build Windows NSIS installer → `release/Kotoba-Setup.exe` |
+| `npm run dist:portable` | Build Windows portable executable → `release/Kotoba-Portable.exe` |
+| `npm run test:unit` | Compile Electron TypeScript and run all `tests/*.test.mjs` unit tests (cross-platform) |
+| `npx tsc --noEmit` | Run full TypeScript typecheck |
+| `npm run lint` | Run ESLint (`next lint`) |
+
+---
+
+## 4. API Key Security & Deployment Notes
+
+- **Desktop App (Recommended):** API keys entered in **Settings → AI & API Key** are encrypted with **Windows DPAPI (`safeStorage`)** inside `%APPDATA%\Kotoba` (`gemini-key.bin`, `cloud-ai-keys.bin`), injected only into the loopback-bound local Next.js process (`127.0.0.1:3399`), and never returned to the renderer.
+- **Web / Development Mode:** Keys are read strictly server-side from `.env.local` / `process.env` inside `app/api/*` and `lib/gemini.ts` / `lib/cloud-llm.ts` (never prefixed with `NEXT_PUBLIC_`).
+- **Public Web Deployment Protection (Optional):** API routes are unlocked by default for zero-friction Desktop/local use. When deploying to a public web server, set `KOTOBA_WEB_ACCESS_TOKEN` in your server environment:
+  - `middleware.ts` enforces constant-time token verification (`x-kotoba-access-token`, `Authorization: Bearer <token>`, or `kotoba_access_token` cookie) across protected `/api/*` routes.
+  - Per-IP sliding-window rate limiting (`lib/ip-rate-limiter.ts`) activates automatically on `/api/translate`, `/api/ocr`, and `/api/status` (or standalone via `KOTOBA_IP_RATE_LIMIT_ENABLED=true`), with configurable limits (`KOTOBA_IP_RATE_LIMIT_WINDOW_MS`, `KOTOBA_IP_RATE_LIMIT_TRANSLATE_MAX`, `KOTOBA_IP_RATE_LIMIT_OCR_MAX`, `KOTOBA_IP_RATE_LIMIT_STATUS_MAX`). See `.env.local.example`.
+
+---
+
+## 5. Project Structure
+
+```text
 app/
-  layout.tsx            Root shell: fonts, theme bootstrap, sidebar
-  page.tsx               Home / Dashboard
-  translation/page.tsx   Translation UI
-  ocr/page.tsx            Text Extractor + OCR UI
-  saved/page.tsx          Saved Text browser
-  flashcards/page.tsx     Flashcard review
-  settings/page.tsx       Settings
+  layout.tsx                        Root shell, sidebar, global keybind handler, settings popover
+  page.tsx                          Dashboard
+  translation/page.tsx              Translation & vocabulary deep-dive UI
+  ocr/page.tsx                      Text Extractor & Hybrid OCR UI
+  saved/page.tsx                    Saved Text manager
+  flashcards/page.tsx               Flashcard study UI
+  settings/page.tsx                 Standalone Settings route
   api/
-    translate/route.ts   POST { text, language } -> TranslationResult (JSON)
-    ocr/route.ts          POST FormData(image) -> { text }
-    status/route.ts       GET -> { connected }
+    translate/route.ts              POST translation & vocabulary (Gemini / Cloud AI / Local AI)
+    ocr/route.ts                    POST Gemini Vision OCR
+    status/route.ts                 GET Gemini connectivity check
+    cloud-llm/test/route.ts         GET key statuses / POST Cloud AI connection & model list
+    local-llm/status/route.ts       POST Ollama / LM Studio probe
+    dictionary-packs/[id]/route.ts  GET decompressed bundled JMdict Thai dictionary packs
+    settings-icon/[key]/route.ts    GET Settings category icons from gif-refs/
 
 components/
-  Sidebar.tsx            Left nav (desktop) / bottom nav (mobile)
-  ResultCard.tsx         Renders a TranslationResult (meanings, kanji, examples, related words)
-  SaveModal.tsx          "Translation Completed" confirm popup (Save Text / Add to Flashcards / Reject)
-  FlashcardView.tsx      Flip card (front/back)
+  SettingsPanel.tsx                 Settings UI (Language, Personalization, AI & API Key, Local/Cache, Desktop, Data, Guide)
+  DictionaryManagerModal.tsx        Installed packs manager + 1-click Download Pack catalog + offline test lookup
+  settings/
+    CloudAiProviderSettings.tsx     Multi-provider Cloud AI selector & DPAPI key manager
+    KeybindSettings.tsx             Minecraft-style custom shortcut recorder
+    PersonalizationPanel.tsx        Theme & appearance settings
+    MotionSettings.tsx              Animation speed & intensity preferences
+  translation/
+    TranslationInputBox.tsx         Language controls, context bar & input box
+    TranslationOutputCard.tsx       Phase 1 translation card, badges & quick actions
+  ocr/
+    OcrCaptureBanner.tsx            Screen capture hero banner & mode switcher
+    OcrSourcePanels.tsx             Capture guide & image drag-and-drop uploader
+    OcrExtractedTextBox.tsx         Extracted text editor, engine badge & AI re-read
+    OcrTranslationResultCard.tsx    Inline OCR translation result & save actions
+
+hooks/
+  useTranslationFlow.ts             Translation/vocabulary state, lookup, caching & actions
+  useOcrFlow.ts                     Screen/upload OCR, Electron IPC jobs & direct translation
+
+electron/
+  main.ts                           Main process, loopback server lifecycle, DPAPI keys, global shortcuts, OCR jobs
+  preload.ts                        Context-isolated IPC bridge (`window.electronAPI`)
+  capture-math.ts                   DPI-safe crop math, <=1280px clamping, auto-trim bounding box
+  win-ocr.ts / ocr-job.ts           Windows WinRT OCR worker & hybrid OCR job orchestrator
+  ocr-cache.ts / user-data.ts       Persistent disk OCR cache & isolated runtime profiles
 
 lib/
-  gemini.ts              Gemini client, system instruction, JSON schema, parsing/validation
-  storage.ts              localStorage CRUD for vocabulary / savedText / flashcards / settings
-  types.ts                 Shared TypeScript types
-  id.ts                    Unique ID generator
+  gemini.ts                         Backward-compatible facade re-exporting `lib/gemini/*`
+  gemini/
+    errors.ts                       Gemini error classes, RetryInfo/QuotaFailure & `classifyGeminiError`
+    runtime.ts                      Concurrency queue, in-flight dedup, LRU cache & telemetry
+    client.ts                       `getClient`, `getGeminiModel`, `withTimeout` & `checkGeminiStatus`
+    tasks.ts                        `translateCore`, `translateText`, `parseVocabModelJson` & `extractTextFromImage`
+  gemini-rate-limiter.ts            Process-local RPM / TPM / RPD & Pacific-day quota guard
+  web-access-guard.ts               Edge-safe optional Access Token verifier used by `middleware.ts`
+  ip-rate-limiter.ts                Optional Per-IP sliding-window rate limiter for public web deployments
+  cloud-llm.ts / local-llm.ts       Multi-provider HTTPS Cloud AI & localhost Ollama/LM Studio clients
+  dictionary-core.ts                Dictionary pack validator, lookup ranking, POS guard (`50k` / `25 MB` per pack)
+  dictionary-db.ts                  IndexedDB store (`kotoba-dictionary-db`) with B-tree indexed lookups
+  dictionary-catalog.ts             Registry for the 5 bundled downloadable JMdict Thai packs
+  jp-deinflect.ts / en-lemmatize.ts Japanese morphology deinflection & English lemmatization
+  keybinds.ts                       Custom keybind schema, conflict detection & persistence
+
+public/dictionaries/
+  kotoba-starter-v1.json            Built-in 572-word curated Starter Pack
+  packs/*.json.gz                   5 gzipped JMdict Thai packs (227,829 entries, ~13.4 MB total)
+
+scripts/
+  run-unit-tests.mjs                Cross-platform `node:test` runner (Node 20/22/26+)
+  prepare-standalone.mjs            Packages `.next/standalone` cleanly for Electron
+  collect-release.mjs               Copies built installers into `release/`
+  build-dictionary-catalog.mjs      Validates & compresses JMdict packs into `public/dictionaries/packs/`
+  pipeline/                         JMdict extraction, V3 Thai validation, merge & audit scripts
+
+tests/                              Unit test suites covering Gemini core, rate limiter, API routes, OCR, Cloud/Local AI & dictionaries (`npm run test:unit`)
 ```
 
-### Data flow
+---
 
-1. User submits text (typed, pasted, or OCR-extracted) from Translation or OCR page.
-2. Client calls `POST /api/translate` with `{ text, language }`.
-3. The route calls `lib/gemini.ts#translateText`, which sends a **system instruction**
-   (an expert JP/EN teacher writing for a Thai learner) plus a **strict JSON schema**
-   to Gemini (`responseMimeType: "application/json"`), so the model is constrained to
-   return structured data — not free text.
-4. The response is parsed and defensively validated (`parseModelJson`) before being
-   sent back to the client; malformed JSON or missing fields produce a clear Thai
-   error message instead of crashing the UI.
-5. The result renders in `ResultCard`. The user decides what to keep — **nothing is
-   saved automatically**. They can:
-   - **Save Vocabulary** — stores the full entry in `vocabulary`
-   - **Add to Flashcards** — also creates a linked `flashcard` entry
-   - **Save Text** (via the post-translation popup) — stores the original text + result
-     in `savedText`
-   - **Reject** — closes the popup, saves nothing, and never deletes existing data
+## 6. Dictionary Data Attribution
 
-### Data relationships & integrity
-
-Deleting a `VocabularyEntry` does **not** delete flashcards that were created from it —
-`deleteVocabulary` in `lib/storage.ts` detaches the link (`flashcard.vocabularyId =
-null`) instead, so review history and progress are preserved even if the source word is
-removed.
-
-## 4. Features checklist
-
-- [x] Translation page: language toggle (auto/Japanese/English), text or selection
-      translation, Translate / Clear / Copy, loading + error states, empty-input guard
-- [x] Japanese output: reading (furigana/hiragana used in context, not per-kanji),
-      meanings ordered by frequency, usage/register notes, kanji breakdown, compound
-      "related words" with their own breakdown + examples, natural example sentences
-      with hiragana + Thai translation
-- [x] English output: part of speech, meaning(s) by context, synonyms/related words,
-      example sentence + Thai translation
-- [x] Text Extractor mode (paste/type/edit) and OCR mode (image upload, JPG/JPEG/PNG/WEBP,
-      preview, Gemini multimodal extraction, editable result) — kept as a separate step
-      from translation, with an explicit "Translate this text?" confirmation popup
-      (Translate / Cancel / Edit Text)
-- [x] Save system: Save Text / Save Vocabulary / Add to Flashcards / Reject, always
-      user-initiated
-- [x] Saved Text page: list, search, filter by language, open full detail, edit, delete,
-      copy, add to flashcards — persisted in localStorage across refreshes/restarts
-- [x] Flashcards: flip front/back, Next/Previous, Shuffle, Show/Hide Furigana, Mark as
-      Known, Delete, progress bar + counts, category filter (Japanese/English/All)
-- [x] Dashboard: counts, recent vocabulary, quick links
-- [x] Settings: default language, light/dark theme, Gemini connection check (key never
-      shown), clear-all-data with confirmation
-- [x] Responsive (mobile bottom nav / desktop sidebar), light & dark mode
-
-## 5. Testing it yourself
-
-This environment can't run `npm`/a dev server or hit the real Gemini API, so please
-verify locally:
-
-```bash
-npm run dev
-```
-
-Manual pass:
-1. **Translation** — try a Japanese word that's usually part of a compound (e.g. 離発),
-   a plain English word, and a full sentence; confirm meanings/readings/examples render,
-   Copy and Clear work, and an empty submit is blocked.
-2. **OCR** — upload a photo of Japanese or English text; confirm extraction, that it
-   does *not* auto-translate, that you can edit the text, and that the confirm popup's
-   three buttons behave correctly.
-3. **Save flow** — save a word, add a flashcard, save a text; reject one result and
-   confirm nothing was written (check the Saved Text / Flashcards pages).
-4. **Saved Text** — search, filter by language, edit, delete, reopen a full entry.
-5. **Flashcards** — flip, navigate, shuffle, toggle furigana, mark known, delete a card,
-   switch category filters; refresh the page and confirm everything persisted.
-6. **Settings** — switch theme and language, click "Recheck" on the API status, and
-   test "Clear All Data" (with confirmation).
-7. Resize to a phone width to check the mobile bottom nav and layout.
-
-If a step fails, check the server console (where `npm run dev` is running) — API
-errors are logged there, and the UI always surfaces a Thai-language error message
-rather than failing silently.
-
-## 6. Notes / limitations
-
-- Storage is per-browser `localStorage`, not an account-based database — data does not
-  sync across devices.
-- `gemini-2.0-flash` is used for both text and image (multimodal) calls; swap the model
-  name in `lib/gemini.ts` if you want to use a different Gemini model.
-- The model is explicitly instructed to say when it's unsure rather than guess; such
-  results are flagged with `uncertain: true` and shown with a warning banner in the UI.
+The bundled offline Japanese–Thai dictionary packs (`v16` & `v17`) are derived from **JMdict** (Electronic Dictionary Research and Development Group, **EDRDG**) under **CC BY-SA 4.0**, with machine-generated and partially reviewed Thai glosses.

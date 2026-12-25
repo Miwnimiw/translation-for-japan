@@ -5,6 +5,7 @@ import {
   logGeminiError,
   recordRequestValidationFailure,
 } from "@/lib/gemini";
+import { buildIpRateLimitHeaders, checkIpRateLimit } from "@/lib/ip-rate-limiter";
 
 export const runtime = "nodejs";
 
@@ -12,6 +13,26 @@ const ALLOWED_TYPES = ["image/jpeg", "image/jpg", "image/png", "image/webp"];
 const MAX_FILE_BYTES = 8 * 1024 * 1024; // 8MB
 
 export async function POST(req: NextRequest) {
+  const ipRateLimit = checkIpRateLimit(req, "ocr");
+  if (!ipRateLimit.allowed) {
+    return NextResponse.json(
+      {
+        success: false,
+        error: {
+          code: ipRateLimit.code,
+          message: ipRateLimit.message,
+          retryAfterSeconds: ipRateLimit.retryAfterSeconds,
+        },
+        message: ipRateLimit.message,
+        retryAfterSeconds: ipRateLimit.retryAfterSeconds,
+      },
+      {
+        status: 429,
+        headers: buildIpRateLimitHeaders(ipRateLimit),
+      }
+    );
+  }
+
   let formData: FormData;
   try {
     formData = await req.formData();

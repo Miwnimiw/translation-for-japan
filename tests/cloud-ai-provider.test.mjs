@@ -630,6 +630,7 @@ test("POST /api/translate routes provider=cloud strictly to Cloud AI without cal
       NextResponse: { json: (body, opts) => ({ body, status: opts?.status ?? 200 }) },
     },
     "@/lib/schemas": schemas,
+    "@/lib/ip-rate-limiter": loadTsModule("lib/ip-rate-limiter.ts"),
     "@/lib/gemini": {
       recordRequestValidationFailure() {},
       classifyGeminiError: () => ({ category: "UNKNOWN", code: "ERR", httpStatus: 500, userMessage: "err" }),

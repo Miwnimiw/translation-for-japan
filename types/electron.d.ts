@@ -17,6 +17,11 @@ declare global {
     { configured: boolean; source: DesktopKeySource }
   >;
 
+  interface DesktopShortcutStatusMap {
+    captureScreen: { shortcut: string; registered: boolean };
+    toggleWindow: { shortcut: string; registered: boolean };
+  }
+
   interface DesktopStatus {
     version: string;
     mode: "development" | "preview" | "production" | "portable";
@@ -28,6 +33,7 @@ declare global {
     migrationStatus: string;
     shortcut: string;
     shortcutRegistered: boolean;
+    shortcutStatuses?: DesktopShortcutStatusMap;
     apiKeyConfigured: boolean;
     apiKeySource: DesktopKeySource;
     apiKeyEncrypted: boolean | null;
@@ -40,10 +46,18 @@ declare global {
     status?: DesktopStatus;
   }
 
+  interface DesktopGlobalKeybindResult {
+    ok: boolean;
+    registered: boolean;
+    status?: DesktopStatus;
+    error?: string;
+  }
+
   type DesktopOcrEngine = "auto" | "windows" | "gemini";
 
   interface DesktopSettings {
     shortcut: string;
+    toggleWindowShortcut?: string;
     startWithWindows: boolean;
     minimizeToTray: boolean;
     ocrEngine: DesktopOcrEngine;
@@ -95,6 +109,15 @@ declare global {
 
     /** Save desktop settings */
     saveSettings: (settings: Partial<DesktopSettings>) => Promise<boolean>;
+
+    /** Pause/resume OS global shortcuts while recording a new custom keybind */
+    setShortcutRecording?: (paused: boolean) => Promise<boolean>;
+
+    /** Update and register a global desktop keybind immediately */
+    updateGlobalKeybind?: (
+      actionId: "captureScreen" | "toggleWindow",
+      accelerator: string
+    ) => Promise<DesktopGlobalKeybindResult>;
 
     /** Open URL in default browser */
     openExternal: (url: string) => Promise<void>;

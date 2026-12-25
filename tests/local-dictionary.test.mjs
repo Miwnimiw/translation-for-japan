@@ -1414,8 +1414,14 @@ test("Stage 3.8 / 5.3a: getLocalSourceLookupPolicy pure decision helper + /trans
   );
 
   // Small guard confirming both /translation and /ocr call the shared pure helper
-  const translationSrc = fs.readFileSync(path.resolve("app/translation/page.tsx"), "utf-8");
-  const ocrSrc = fs.readFileSync(path.resolve("app/ocr/page.tsx"), "utf-8");
+  const translationSrc = [
+    fs.readFileSync(path.resolve("app/translation/page.tsx"), "utf-8"),
+    fs.readFileSync(path.resolve("hooks/useTranslationFlow.ts"), "utf-8"),
+  ].join("\n");
+  const ocrSrc = [
+    fs.readFileSync(path.resolve("app/ocr/page.tsx"), "utf-8"),
+    fs.readFileSync(path.resolve("hooks/useOcrFlow.ts"), "utf-8"),
+  ].join("\n");
   assert.ok(translationSrc.includes("getLocalSourceLookupPolicy("));
   assert.ok(ocrSrc.includes("getLocalSourceLookupPolicy("));
 });
@@ -1759,8 +1765,14 @@ test("Stage 3.5.5 (Step 5): Saved Text upgrade path — savedFrom='dictionary' a
   assert.equal(normalUpdate.entry.reading, "としょかん");
 
   // 6. Verify both /translation and /ocr stamp savedFrom: "dictionary" on dictionary saves
-  const translationSrc = fs.readFileSync(path.resolve("app/translation/page.tsx"), "utf-8");
-  const ocrSrc = fs.readFileSync(path.resolve("app/ocr/page.tsx"), "utf-8");
+  const translationSrc = [
+    fs.readFileSync(path.resolve("app/translation/page.tsx"), "utf-8"),
+    fs.readFileSync(path.resolve("hooks/useTranslationFlow.ts"), "utf-8"),
+  ].join("\n");
+  const ocrSrc = [
+    fs.readFileSync(path.resolve("app/ocr/page.tsx"), "utf-8"),
+    fs.readFileSync(path.resolve("hooks/useOcrFlow.ts"), "utf-8"),
+  ].join("\n");
   assert.match(translationSrc, /translationSource === "dictionary" \? \{ savedFrom: "dictionary"/);
   assert.match(ocrSrc, /translationSource === "dictionary" \? \{ savedFrom: "dictionary"/);
 });

@@ -18,6 +18,7 @@ import {
   translateCoreCloud,
   translateVocabularyCloud,
 } from "@/lib/cloud-llm";
+import { buildIpRateLimitHeaders, checkIpRateLimit } from "@/lib/ip-rate-limiter";
 
 export const runtime = "nodejs";
 
@@ -29,6 +30,23 @@ type TranslateRouteErrorBody = TranslationErrorResponse & {
 };
 
 export async function POST(req: NextRequest) {
+  const ipRateLimit = checkIpRateLimit(req, "translate");
+  if (!ipRateLimit.allowed) {
+    const errorResponse: TranslateRouteErrorBody = {
+      success: false,
+      error: {
+        code: ipRateLimit.code,
+        message: ipRateLimit.message,
+        retryAfterSeconds: ipRateLimit.retryAfterSeconds,
+      },
+      retryAfterSeconds: ipRateLimit.retryAfterSeconds,
+    };
+    return NextResponse.json(errorResponse, {
+      status: 429,
+      headers: buildIpRateLimitHeaders(ipRateLimit),
+    });
+  }
+
   let body: unknown;
   try {
     body = await req.json();

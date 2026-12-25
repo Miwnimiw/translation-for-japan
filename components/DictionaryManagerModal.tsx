@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   BookOpen,
   CheckCircle2,
+  Download,
   Loader2,
   RotateCcw,
   Search,
@@ -15,6 +16,11 @@ import {
 } from "lucide-react";
 import type { DictionaryPackMeta } from "@/lib/dictionary-types";
 import { mapDictionaryHitToTranslationData } from "@/lib/dictionary-core";
+import {
+  DOWNLOADABLE_DICTIONARY_PACKS,
+  TOTAL_DOWNLOADABLE_PACK_ENTRIES,
+  type DownloadableDictionaryPack,
+} from "@/lib/dictionary-catalog";
 import {
   STARTER_PACK_ID,
   deleteDictionaryPack,
@@ -28,6 +34,7 @@ import {
 import {
   buildDictionaryImportReport,
   buildDictionaryPackViewModels,
+  formatDictionaryBytes,
   preflightDictionaryImport,
   type DictionaryImportReport,
 } from "@/lib/dictionary-manager";
@@ -35,6 +42,7 @@ import { buildDictionaryHitView } from "@/lib/dictionary-ui";
 
 interface DictionaryManagerModalProps {
   open: boolean;
+  initialTab?: "installed" | "catalog";
   onClose: () => void;
   onChanged?: () => void;
   dictionaryEnabled?: boolean;
@@ -60,10 +68,12 @@ interface TestLookupState {
 
 export default function DictionaryManagerModal({
   open,
+  initialTab = "installed",
   onClose,
   onChanged,
   dictionaryEnabled,
 }: DictionaryManagerModalProps) {
+  const [activeTab, setActiveTab] = useState<"installed" | "catalog">(initialTab);
   const [packs, setPacks] = useState<DictionaryPackMeta[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyPackId, setBusyPackId] = useState<string | null>(null);
@@ -78,6 +88,16 @@ export default function DictionaryManagerModal({
   );
   const [pendingCollision, setPendingCollision] = useState<PendingCollision | null>(null);
   const [importReport, setImportReport] = useState<DictionaryImportReport | null>(null);
+
+  // Built-in Catalog Download & Auto-Install state
+  const [downloadingSlug, setDownloadingSlug] = useState<string | null>(null);
+  const [downloadPhase, setDownloadPhase] = useState<"fetching" | "importing" | null>(null);
+  const [downloadBatchProgress, setDownloadBatchProgress] = useState<{
+    current: number;
+    total: number;
+    title: string;
+  } | null>(null);
+  const cancelBatchRef = useRef(false);
 
   // Offline test lookup state
   const [testQuery, setTestQuery] = useState("");
@@ -117,11 +137,12 @@ export default function DictionaryManagerModal({
 
   useEffect(() => {
     if (!open) return;
+    setActiveTab(initialTab);
     setConfirmDeleteId(null);
     setPendingCollision(null);
     setStatusMessage(null);
     void loadPacks();
-  }, [open, loadPacks]);
+  }, [open, initialTab, loadPacks]);
 
   useEffect(() => {
     if (!open) return;
@@ -136,10 +157,159 @@ export default function DictionaryManagerModal({
   }, [open, onClose]);
 
   const packViewModels = useMemo(() => buildDictionaryPackViewModels(packs), [packs]);
+  const installedPackIdSet = useMemo(() => new Set(packs.map((p) => p.packId)), [packs]);
+  const uninstalledCatalogPacks = useMemo(
+    () => DOWNLOADABLE_DICTIONARY_PACKS.filter((item) => !installedPackIdSet.has(item.packId)),
+    [installedPackIdSet]
+  );
+  const installedCatalogCount =
+    DOWNLOADABLE_DICTIONARY_PACKS.length - uninstalledCatalogPacks.length;
   const hasStarterPack = useMemo(
     () => packs.some((p) => p.packId === STARTER_PACK_ID || p.isBuiltIn),
     [packs]
   );
+
+  async function installSingleCatalogPack(
+    item: DownloadableDictionaryPack,
+    batchInfo?: { current: number; total: number }
+  ): Promise<boolean> {
+    setDownloadingSlug(item.slug);
+    setDownloadPhase("fetching");
+    setImportProgress(null);
+    setDownloadBatchProgress(
+      batchInfo
+        ? { current: batchInfo.current, total: batchInfo.total, title: item.title }
+        : { current: 1, total: 1, title: item.title }
+    );
+
+    try {
+      const res = await fetch(item.downloadUrl, { cache: "no-store" });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => null);
+        throw new Error(errBody?.error || `ดาวน์โหลดไม่สำเร็จ (HTTP ${res.status})`);
+      }
+      const rawText = await res.text();
+      if (!isMountedRef.current) return false;
+
+      setDownloadPhase("importing");
+      const imported = await importDictionaryPack(rawText, {
+        replaceExisting: true,
+        isBuiltIn: false,
+        onProgress: (written, total) => {
+          if (isMountedRef.current) {
+            setImportProgress({ written, total });
+          }
+        },
+      });
+      if (!isMountedRef.current) return false;
+
+      if (!imported.ok) {
+        setImportReport(
+          buildDictionaryImportReport({
+            ok: false,
+            error: imported.error,
+          })
+        );
+        return false;
+      }
+
+      setImportReport(
+        buildDictionaryImportReport({
+          ok: true,
+          packId: imported.meta.packId,
+          packName: imported.meta.name,
+          entryCount: imported.entryCount,
+          skippedCount: imported.skippedCount,
+          duplicateCount: imported.duplicateCount,
+          errors: imported.errors,
+        })
+      );
+      await loadPacks();
+      onChanged?.();
+      return true;
+    } catch (err) {
+      if (!isMountedRef.current) return false;
+      setImportReport(
+        buildDictionaryImportReport({
+          ok: false,
+          error:
+            err instanceof Error ? err.message : `ไม่สามารถดาวน์โหลดชุด "${item.title}" ได้`,
+        })
+      );
+      return false;
+    }
+  }
+
+  async function handleDownloadCatalogPack(item: DownloadableDictionaryPack) {
+    if (importing || Boolean(downloadingSlug) || Boolean(busyPackId)) return;
+    cancelBatchRef.current = false;
+    setImporting(true);
+    setPendingCollision(null);
+    setImportReport(null);
+    setStatusMessage(null);
+    try {
+      const ok = await installSingleCatalogPack(item);
+      if (isMountedRef.current && ok) {
+        setStatusMessage({
+          ok: true,
+          text: `ติดตั้ง "${item.title}" (${item.entryCount.toLocaleString()} คำ) ลงพจนานุกรมเรียบร้อยแล้ว`,
+        });
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setImporting(false);
+        setDownloadingSlug(null);
+        setDownloadPhase(null);
+        setDownloadBatchProgress(null);
+        setImportProgress(null);
+      }
+    }
+  }
+
+  async function handleDownloadAllMissingPacks() {
+    if (importing || Boolean(downloadingSlug) || Boolean(busyPackId)) return;
+    const queue = [...uninstalledCatalogPacks];
+    if (queue.length === 0) return;
+
+    cancelBatchRef.current = false;
+    setImporting(true);
+    setPendingCollision(null);
+    setImportReport(null);
+    setStatusMessage(null);
+
+    let installedCount = 0;
+    let totalEntriesAdded = 0;
+    try {
+      for (let i = 0; i < queue.length; i++) {
+        if (!isMountedRef.current || cancelBatchRef.current) break;
+        const item = queue[i];
+        const ok = await installSingleCatalogPack(item, {
+          current: i + 1,
+          total: queue.length,
+        });
+        if (!ok) break;
+        installedCount += 1;
+        totalEntriesAdded += item.entryCount;
+      }
+
+      if (isMountedRef.current && installedCount > 0) {
+        setStatusMessage({
+          ok: true,
+          text: cancelBatchRef.current
+            ? `หยุดแล้ว — ติดตั้งสำเร็จ ${installedCount}/${queue.length} ชุด (+${totalEntriesAdded.toLocaleString()} คำ)`
+            : `ดาวน์โหลดและติดตั้งครบ ${installedCount} ชุด (+${totalEntriesAdded.toLocaleString()} คำ) ลงพจนานุกรมแล้ว`,
+        });
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setImporting(false);
+        setDownloadingSlug(null);
+        setDownloadPhase(null);
+        setDownloadBatchProgress(null);
+        setImportProgress(null);
+      }
+    }
+  }
 
   async function executeImport(rawText: string, replaceExisting: boolean) {
     setImporting(true);
@@ -432,6 +602,34 @@ export default function DictionaryManagerModal({
           </button>
         </div>
 
+        {/* Mode Tabs: Installed vs Downloadable Catalog */}
+        <div className="px-5 pt-2.5 border-b border-line dark:border-line-dark flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setActiveTab("installed")}
+            className={`kotoba-btn focus-ring px-3 py-2 text-xs font-medium border-b-2 -mb-px transition-colors ${
+              activeTab === "installed"
+                ? "border-ai-600 text-ai-700 dark:text-ai-200"
+                : "border-transparent text-ink-soft dark:text-ink-dark/60 hover:text-ink dark:hover:text-ink-dark"
+            }`}
+          >
+            ติดตั้งแล้ว ({packViewModels.length} ชุด)
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("catalog")}
+            className={`kotoba-btn focus-ring inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 -mb-px transition-colors ${
+              activeTab === "catalog"
+                ? "border-ai-600 text-ai-700 dark:text-ai-200"
+                : "border-transparent text-ink-soft dark:text-ink-dark/60 hover:text-ink dark:hover:text-ink-dark"
+            }`}
+          >
+            <Download size={12} />
+            ดาวน์โหลด Pack ({DOWNLOADABLE_DICTIONARY_PACKS.length} ชุด ·{" "}
+            {TOTAL_DOWNLOADABLE_PACK_ENTRIES.toLocaleString()} คำ)
+          </button>
+        </div>
+
         {/* Toolbar: Import & Restore */}
         <div className="px-5 py-3 border-b border-line dark:border-line-dark space-y-2.5">
           <input
@@ -441,55 +639,116 @@ export default function DictionaryManagerModal({
             onChange={(e) => void handleFileSelect(e)}
             className="hidden"
           />
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={importing || Boolean(busyPackId)}
-                onClick={() => fileInputRef.current?.click()}
-                className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium bg-ai-600 hover:bg-ai-700 text-white rounded px-3 py-1.5 disabled:opacity-50"
-              >
-                {importing ? (
-                  <Loader2 size={13} className="animate-spin" />
-                ) : (
-                  <Upload size={13} />
-                )}
-                นำเข้า Pack (.json)
-              </button>
-              {!loading && !hasStarterPack && (
+          {activeTab === "installed" ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  disabled={restoringStarter || importing}
-                  onClick={() => void handleRestoreStarter()}
-                  className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium text-ai-700 dark:text-ai-200 border border-ai-300 dark:border-ai-500 rounded px-3 py-1.5 hover:bg-ai-50 dark:hover:bg-ai-700/20 disabled:opacity-50"
+                  disabled={importing || Boolean(busyPackId)}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium bg-ai-600 hover:bg-ai-700 text-white rounded px-3 py-1.5 disabled:opacity-50"
                 >
-                  {restoringStarter ? (
+                  {importing && !downloadingSlug ? (
                     <Loader2 size={13} className="animate-spin" />
                   ) : (
-                    <RotateCcw size={13} />
+                    <Upload size={13} />
                   )}
-                  กู้คืนชุดเริ่มต้น
+                  นำเข้า Pack (.json)
+                </button>
+                <button
+                  type="button"
+                  disabled={importing || Boolean(busyPackId)}
+                  onClick={() => setActiveTab("catalog")}
+                  className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium text-ai-700 dark:text-ai-200 border border-ai-300 dark:border-ai-500 rounded px-3 py-1.5 hover:bg-ai-50 dark:hover:bg-ai-700/20 disabled:opacity-50"
+                >
+                  <Download size={13} />
+                  ดาวน์โหลด Pack
+                </button>
+                {!loading && !hasStarterPack && (
+                  <button
+                    type="button"
+                    disabled={restoringStarter || importing}
+                    onClick={() => void handleRestoreStarter()}
+                    className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium text-ai-700 dark:text-ai-200 border border-ai-300 dark:border-ai-500 rounded px-3 py-1.5 hover:bg-ai-50 dark:hover:bg-ai-700/20 disabled:opacity-50"
+                  >
+                    {restoringStarter ? (
+                      <Loader2 size={13} className="animate-spin" />
+                    ) : (
+                      <RotateCcw size={13} />
+                    )}
+                    กู้คืนชุดเริ่มต้น
+                  </button>
+                )}
+              </div>
+              <span className="text-[11px] text-ink-soft dark:text-ink-dark/50">
+                รองรับไฟล์ .json สูงสุด 25 MB / 50,000 คำต่อชุด
+              </span>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs text-ink-soft dark:text-ink-dark/70">
+                กดดาวน์โหลดแล้วระบบจะนำเข้าลงพจนานุกรมในเครื่องให้อัตโนมัติ (0 คำซ้ำ · ติดตั้งแล้ว{" "}
+                <span className="font-medium text-ink dark:text-ink-dark">
+                  {installedCatalogCount}/{DOWNLOADABLE_DICTIONARY_PACKS.length}
+                </span>{" "}
+                ชุด)
+              </div>
+              {uninstalledCatalogPacks.length > 0 && (
+                <button
+                  type="button"
+                  disabled={importing || Boolean(busyPackId)}
+                  onClick={() => void handleDownloadAllMissingPacks()}
+                  className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium bg-ai-600 hover:bg-ai-700 text-white rounded px-3 py-1.5 disabled:opacity-50"
+                >
+                  {importing && downloadingSlug ? (
+                    <Loader2 size={13} className="animate-spin" />
+                  ) : (
+                    <Download size={13} />
+                  )}
+                  ติดตั้งทั้งหมดที่เหลือ ({uninstalledCatalogPacks.length} ชุด)
                 </button>
               )}
             </div>
-            <span className="text-[11px] text-ink-soft dark:text-ink-dark/50">
-              รองรับไฟล์ .json สูงสุด 25 MB / 50,000 คำต่อชุด
-            </span>
-          </div>
+          )}
 
-          {/* Import Progress */}
+          {/* Import / Download Progress */}
           {importing && (
             <div className="rounded border border-ai-200 dark:border-ai-700/60 bg-ai-50/60 dark:bg-ai-700/15 px-3 py-2 text-xs text-ink dark:text-ink-dark space-y-1.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5">
-                  <Loader2 size={13} className="animate-spin text-ai-600 dark:text-ai-300" />
-                  กำลังนำเข้าชุดพจนานุกรม...
-                </span>
-                {importProgress && importProgress.total > 0 && (
-                  <span className="font-mono text-[11px] text-ink-soft dark:text-ink-dark/60">
-                    {importProgress.written.toLocaleString()} / {importProgress.total.toLocaleString()} คำ
+                <span className="inline-flex items-center gap-1.5 min-w-0">
+                  <Loader2 size={13} className="animate-spin text-ai-600 dark:text-ai-300 shrink-0" />
+                  <span className="truncate">
+                    {downloadBatchProgress
+                      ? `${
+                          downloadBatchProgress.total > 1
+                            ? `[${downloadBatchProgress.current}/${downloadBatchProgress.total}] `
+                            : ""
+                        }${
+                          downloadPhase === "fetching"
+                            ? "กำลังดาวน์โหลด"
+                            : "กำลังนำเข้าลงพจนานุกรม"
+                        }: ${downloadBatchProgress.title}`
+                      : "กำลังนำเข้าชุดพจนานุกรม..."}
                   </span>
-                )}
+                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  {importProgress && importProgress.total > 0 && (
+                    <span className="font-mono text-[11px] text-ink-soft dark:text-ink-dark/60">
+                      {importProgress.written.toLocaleString()} / {importProgress.total.toLocaleString()} คำ
+                    </span>
+                  )}
+                  {downloadBatchProgress && downloadBatchProgress.total > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        cancelBatchRef.current = true;
+                      }}
+                      className="kotoba-btn focus-ring text-[11px] text-vermilion border border-vermilion/40 rounded px-2 py-0.5 hover:bg-vermilion/10"
+                    >
+                      หยุดหลังชุดนี้
+                    </button>
+                  )}
+                </div>
               </div>
               {importProgress && importProgress.total > 0 && (
                 <div className="h-1.5 w-full rounded-full bg-ai-200/70 dark:bg-ai-700/40 overflow-hidden">
@@ -599,9 +858,83 @@ export default function DictionaryManagerModal({
           )}
         </div>
 
-        {/* Installed Packs List */}
+        {/* Installed Packs List OR Download Catalog */}
         <div className="flex-1 overflow-y-auto px-5 py-3 space-y-2.5">
-          {loading && packViewModels.length === 0 ? (
+          {activeTab === "catalog" ? (
+            DOWNLOADABLE_DICTIONARY_PACKS.map((item) => {
+              const isInstalled = installedPackIdSet.has(item.packId);
+              const isDownloadingThis = downloadingSlug === item.slug;
+              return (
+                <div
+                  key={item.slug}
+                  className="border border-line dark:border-line-dark rounded-lg p-3.5 bg-surface/60 dark:bg-surface-dark/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-sm font-medium text-ink dark:text-ink-dark">
+                        {item.title}
+                      </span>
+                      <span
+                        className={`text-[10px] font-medium px-1.5 py-0.5 rounded ${
+                          item.recommended
+                            ? "bg-ai-50 dark:bg-ai-700/30 text-ai-700 dark:text-ai-200"
+                            : "border border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/70"
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                      {isInstalled && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
+                          <CheckCircle2 size={10} /> ติดตั้งแล้ว
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-ink-soft dark:text-ink-dark/70 leading-relaxed">
+                      {item.subtitle}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-ink-soft dark:text-ink-dark/60">
+                      <span className="font-medium text-ink dark:text-ink-dark/80">
+                        {item.entryCount.toLocaleString()} คำ
+                      </span>
+                      <span>· ขนาดในเครื่อง ~{formatDictionaryBytes(item.rawBytes)}</span>
+                      <span>· Priority {item.priority}</span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {isInstalled ? (
+                      <button
+                        type="button"
+                        disabled={importing || Boolean(busyPackId)}
+                        onClick={() => void handleDownloadCatalogPack(item)}
+                        className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium text-ink dark:text-ink-dark border border-line dark:border-line-dark rounded px-3 py-1.5 hover:bg-surface dark:hover:bg-surface-dark disabled:opacity-50"
+                      >
+                        {isDownloadingThis ? (
+                          <Loader2 size={13} className="animate-spin" />
+                        ) : (
+                          <RotateCcw size={13} />
+                        )}
+                        อัปเดตทับ
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={importing || Boolean(busyPackId)}
+                        onClick={() => void handleDownloadCatalogPack(item)}
+                        className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium bg-ai-600 hover:bg-ai-700 text-white rounded px-3 py-1.5 disabled:opacity-50"
+                      >
+                        {isDownloadingThis ? (
+                          <Loader2 size={13} className="animate-spin" />
+                        ) : (
+                          <Download size={13} />
+                        )}
+                        ดาวน์โหลดและติดตั้ง
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          ) : loading && packViewModels.length === 0 ? (
             <div className="py-10 flex items-center justify-center gap-2 text-sm text-ink-soft dark:text-ink-dark/60">
               <Loader2 size={16} className="animate-spin" /> กำลังโหลดรายการชุดพจนานุกรม...
             </div>

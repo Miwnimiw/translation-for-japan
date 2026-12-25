@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -15,6 +15,16 @@ import FlashcardView from "@/components/FlashcardView";
 import { FlashcardEntry } from "@/lib/types";
 import { getFlashcards, updateFlashcard, deleteFlashcard } from "@/lib/storage";
 import { useMotionPreferences } from "@/hooks/useMotionPreferences";
+import {
+  DEFAULT_KEYBINDS,
+  formatAcceleratorForDisplay,
+  getKeybinds,
+  isEditableEventTarget,
+  isKeybindRecordingActive,
+  matchesKeyboardEvent,
+  subscribeKeybinds,
+  type KeybindMap,
+} from "@/lib/keybinds";
 
 type Category = "all" | "Japanese" | "English";
 type DeckTransitionKind = "next" | "prev" | "shuffle" | null;
@@ -41,6 +51,12 @@ export default function FlashcardsPage() {
     kind: null,
   });
   const [knownPulseSeq, setKnownPulseSeq] = useState(0);
+  const [keybinds, setKeybinds] = useState<KeybindMap>({ ...DEFAULT_KEYBINDS });
+
+  useEffect(() => {
+    setKeybinds(getKeybinds());
+    return subscribeKeybinds(setKeybinds);
+  }, []);
 
   useEffect(() => {
     const cards = getFlashcards();
@@ -63,12 +79,12 @@ export default function FlashcardsPage() {
   const current = deck[index] ?? null;
   const knownCount = deck.filter((c) => c.reviewStatus === "known").length;
 
-  function refresh() {
+  const refresh = useCallback(() => {
     const cards = getFlashcards();
     setAll(cards);
-  }
+  }, []);
 
-  function goNext() {
+  const goNext = useCallback(() => {
     if (index >= deck.length - 1) return;
     setFlipped(false);
     setShowFurigana(false);
@@ -76,9 +92,9 @@ export default function FlashcardsPage() {
     if (shouldAnimate) {
       setDeckMotion((m) => ({ seq: m.seq + 1, kind: "next" }));
     }
-  }
+  }, [index, deck.length, shouldAnimate]);
 
-  function goPrev() {
+  const goPrev = useCallback(() => {
     if (index <= 0) return;
     setFlipped(false);
     setShowFurigana(false);
@@ -86,7 +102,7 @@ export default function FlashcardsPage() {
     if (shouldAnimate) {
       setDeckMotion((m) => ({ seq: m.seq + 1, kind: "prev" }));
     }
-  }
+  }, [index, shouldAnimate]);
 
   function handleShuffle() {
     setOrder(shuffleArray(all.map((c) => c.id)));
@@ -98,7 +114,7 @@ export default function FlashcardsPage() {
     }
   }
 
-  function handleMarkKnown() {
+  const handleMarkKnown = useCallback(() => {
     if (!current) return;
     const next = current.reviewStatus === "known" ? "new" : "known";
     updateFlashcard(current.id, { reviewStatus: next });
@@ -106,7 +122,38 @@ export default function FlashcardsPage() {
     if (shouldAnimate) {
       setKnownPulseSeq((s) => s + 1);
     }
-  }
+  }, [current, refresh, shouldAnimate]);
+
+  // Custom Flashcards keyboard shortcuts (Flip / Next / Prev / Mark as Known)
+  useEffect(() => {
+    if (!current) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isKeybindRecordingActive() || e.isComposing) return;
+      if (isEditableEventTarget(e.target)) return;
+
+      if (keybinds.flashcardFlip && matchesKeyboardEvent(e, keybinds.flashcardFlip)) {
+        e.preventDefault();
+        setFlipped((f) => !f);
+        return;
+      }
+      if (keybinds.flashcardNext && matchesKeyboardEvent(e, keybinds.flashcardNext)) {
+        e.preventDefault();
+        goNext();
+        return;
+      }
+      if (keybinds.flashcardPrev && matchesKeyboardEvent(e, keybinds.flashcardPrev)) {
+        e.preventDefault();
+        goPrev();
+        return;
+      }
+      if (keybinds.flashcardMarkKnown && matchesKeyboardEvent(e, keybinds.flashcardMarkKnown)) {
+        e.preventDefault();
+        handleMarkKnown();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [current, keybinds, goNext, goPrev, handleMarkKnown]);
 
   function handleDelete() {
     if (!current) return;
@@ -248,6 +295,31 @@ export default function FlashcardsPage() {
               Next <ChevronRight size={18} className="kotoba-arrow-nudge" />
             </button>
           </div>
+
+          {(keybinds.flashcardFlip ||
+            keybinds.flashcardPrev ||
+            keybinds.flashcardNext ||
+            keybinds.flashcardMarkKnown) && (
+            <p className="mt-4 text-center text-[11px] text-ink-soft/75 dark:text-ink-dark/45">
+              คีย์ลัด:{" "}
+              {[
+                keybinds.flashcardFlip
+                  ? `${formatAcceleratorForDisplay(keybinds.flashcardFlip, true)} พลิกการ์ด`
+                  : null,
+                keybinds.flashcardPrev
+                  ? `${formatAcceleratorForDisplay(keybinds.flashcardPrev, true)} ก่อนหน้า`
+                  : null,
+                keybinds.flashcardNext
+                  ? `${formatAcceleratorForDisplay(keybinds.flashcardNext, true)} ถัดไป`
+                  : null,
+                keybinds.flashcardMarkKnown
+                  ? `${formatAcceleratorForDisplay(keybinds.flashcardMarkKnown, true)} จำได้แล้ว`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </p>
+          )}
         </>
       ) : (
         <div className="flex flex-col items-center justify-center text-center py-16 border border-dashed border-line dark:border-line-dark rounded-lg">

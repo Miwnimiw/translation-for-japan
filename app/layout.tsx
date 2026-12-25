@@ -3,6 +3,7 @@ import { Inter, Noto_Sans_JP, Noto_Serif_JP } from "next/font/google";
 import "./globals.css";
 import Sidebar from "@/components/Sidebar";
 import ElectronNavigator from "@/components/ElectronNavigator";
+import GlobalKeybindHandler from "@/components/GlobalKeybindHandler";
 import SettingsPopover from "@/components/SettingsPopover";
 import { MotionProvider } from "@/components/MotionProvider";
 import { PersonalizationProvider } from "@/components/PersonalizationProvider";
@@ -91,6 +92,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <div className="relative z-10 flex min-h-screen">
               <Sidebar />
               <ElectronNavigator />
+              <GlobalKeybindHandler />
               <SettingsPopover />
               <main className="flex-1 min-w-0 md:ml-64 pb-20 md:pb-0">
                 <PageTransition>{children}</PageTransition>

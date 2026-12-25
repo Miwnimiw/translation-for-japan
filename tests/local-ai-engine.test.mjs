@@ -773,6 +773,7 @@ test("translate route dispatches local requests without calling Gemini and prese
   const route = loadRouteForContract("app/api/translate/route.ts", {
     "next/server": { NextResponse: { json: (body, options) => ({ body, status: options?.status ?? 200 }) } },
     "@/lib/schemas": schemas,
+    "@/lib/ip-rate-limiter": loadTsModule("lib/ip-rate-limiter.ts"),
     "@/lib/gemini": {
       recordRequestValidationFailure() {},
       translateCore: async () => { calls.push("gemini"); return data; },
@@ -986,9 +987,15 @@ test("Stage C UI helpers format badges, extract cache model tags, build payloads
     task: "translation",
   });
 
-  // Guard: both pages consume resolveLocalAiRouting and support explicit Gemini escalation
-  const translationSrc = fs.readFileSync(path.resolve("app/translation/page.tsx"), "utf-8");
-  const ocrSrc = fs.readFileSync(path.resolve("app/ocr/page.tsx"), "utf-8");
+  // Guard: both pages/hooks consume resolveLocalAiRouting and support explicit Gemini escalation
+  const translationSrc = [
+    fs.readFileSync(path.resolve("app/translation/page.tsx"), "utf-8"),
+    fs.readFileSync(path.resolve("hooks/useTranslationFlow.ts"), "utf-8"),
+  ].join("\n");
+  const ocrSrc = [
+    fs.readFileSync(path.resolve("app/ocr/page.tsx"), "utf-8"),
+    fs.readFileSync(path.resolve("hooks/useOcrFlow.ts"), "utf-8"),
+  ].join("\n");
   for (const [label, src] of [
     ["app/translation/page.tsx", translationSrc],
     ["app/ocr/page.tsx", ocrSrc],

@@ -56,6 +56,11 @@ import {
   type DictionaryImportReport,
 } from "@/lib/dictionary-manager";
 import {
+  getCloudAiSettings,
+  getCloudProviderDisplayName,
+  type CloudProviderId,
+} from "@/lib/cloud-ai-settings";
+import {
   DEFAULT_LOCAL_AI_SETTINGS,
   LOCAL_AI_PRESETS,
   getLocalAiSettings,
@@ -77,6 +82,7 @@ import {
 import PersonalizationPanel from "./settings/PersonalizationPanel";
 import MotionSettings from "./settings/MotionSettings";
 import CloudAiProviderSettings from "./settings/CloudAiProviderSettings";
+import KeybindSettings from "./settings/KeybindSettings";
 import TranslationCacheModal from "./TranslationCacheModal";
 import DictionaryManagerModal from "./DictionaryManagerModal";
 import LocalAiHardwareModal from "./LocalAiHardwareModal";
@@ -135,6 +141,9 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
   const [dictInfoDismissed, setDictInfoDismissed] = useState(true);
   const [dictStats, setDictStats] = useState<DictionaryStats | null>(null);
   const [dictManagerOpen, setDictManagerOpen] = useState(false);
+  const [dictManagerInitialTab, setDictManagerInitialTab] = useState<"installed" | "catalog">(
+    "installed"
+  );
   const [dictImporting, setDictImporting] = useState(false);
   const [dictImportProgress, setDictImportProgress] = useState<{ written: number; total: number } | null>(null);
   const [dictPendingCollision, setDictPendingCollision] = useState<{
@@ -163,6 +172,7 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
 
   // Desktop (Electron) runtime & version state
   const [desktop, setDesktop] = useState<DesktopStatus | null>(null);
+  const [activeCloudProvider, setActiveCloudProvider] = useState<CloudProviderId>("gemini");
   const [appVersion, setAppVersion] = useState<string | null>(null);
   const [keyInput, setKeyInput] = useState("");
   const [keyBusy, setKeyBusy] = useState(false);
@@ -258,6 +268,7 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
     const savedLocalAi = getLocalAiSettings();
     setLocalAiSettings(savedLocalAi);
     setLocalAiUrlInput(savedLocalAi.baseUrl);
+    setActiveCloudProvider(getCloudAiSettings().activeProvider);
     void readSystemHardwareInfoSafe(
       typeof window !== "undefined" ? window.electronAPI : undefined
     ).then((info) => {
@@ -822,6 +833,27 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
       );
     }
     if (categoryId === "gemini") {
+      if (activeCloudProvider !== "gemini") {
+        const providerLabel = getCloudProviderDisplayName(activeCloudProvider);
+        const cloudKeyConfigured = Boolean(desktop?.cloudKeyStatuses?.[activeCloudProvider]?.configured);
+        return (
+          <span
+            className={`text-[11px] shrink-0 ${
+              cloudKeyConfigured
+                ? "text-emerald-600 dark:text-emerald-400"
+                : desktop
+                  ? "text-vermilion"
+                  : "text-ink-soft dark:text-ink-dark/60"
+            }`}
+          >
+            {cloudKeyConfigured
+              ? `${providerLabel} · พร้อม`
+              : desktop
+                ? `${providerLabel} · ยังไม่ใส่คีย์`
+                : providerLabel}
+          </span>
+        );
+      }
       return (
         <span
           className={`text-[11px] shrink-0 ${
@@ -1086,6 +1118,7 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
           onDesktopStatusChange={(next) => setDesktop(next)}
           ocrEngine={ocrEngine}
           onSwitchToWindowsOcr={() => handleOcrEngineChange("windows")}
+          onActiveProviderChange={setActiveCloudProvider}
           geminiConfigSlot={
             <div className="border border-line dark:border-line-dark rounded-lg p-4">
               <div className="flex items-center justify-between gap-2">
@@ -1146,6 +1179,12 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
                       type="password"
                       value={keyInput}
                       onChange={(e) => setKeyInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.nativeEvent.isComposing && !keyBusy && keyInput.trim()) {
+                          e.preventDefault();
+                          void saveApiKey();
+                        }
+                      }}
                       placeholder={
                         desktop.apiKeyConfigured
                           ? "ใส่คีย์ใหม่เพื่อแทนที่คีย์เดิม"
@@ -1194,9 +1233,19 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
       </section>
       )}
 
-      {/* Category 5: Desktop App (+ About Kotoba) */}
+      {/* Category 5: Desktop App (+ Keybinds & About Kotoba) */}
       {activeCategory === "desktop" && (
         <div className="kotoba-reveal">
+          <section className={sectionSpacing}>
+            <h3 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50 mb-3">
+              Keybinds &amp; Shortcuts
+            </h3>
+            <KeybindSettings
+              desktop={desktop}
+              onDesktopStatusChange={(next) => setDesktop(next)}
+            />
+          </section>
+
           {desktop ? (
             <section className={sectionSpacing}>
               <h3 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50 mb-3">
@@ -1209,13 +1258,18 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
               </span>
               <span
                 className={`text-xs font-mono ${
-                  desktop.shortcutRegistered
-                    ? "text-ink-soft dark:text-ink-dark/60"
-                    : "text-vermilion"
+                  !desktop.shortcut
+                    ? "text-ink-soft/60 dark:text-ink-dark/45"
+                    : desktop.shortcutRegistered
+                      ? "text-ink-soft dark:text-ink-dark/60"
+                      : "text-vermilion"
                 }`}
               >
-                {desktop.shortcut.replace("CommandOrControl", "Ctrl")}
-                {desktop.shortcutRegistered ? " ✓" : " (ถูกโปรแกรมอื่นใช้งานอยู่)"}
+                {!desktop.shortcut
+                  ? "ปิดอยู่"
+                  : `${desktop.shortcut.replace("CommandOrControl", "Ctrl")}${
+                      desktop.shortcutRegistered ? " ✓" : " (ถูกโปรแกรมอื่นใช้งานอยู่)"
+                    }`}
               </span>
             </div>
             <div className="flex items-center justify-between gap-3">
@@ -1615,7 +1669,10 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
             <button
               type="button"
               disabled={dictImporting || (dictStats !== null && !dictStats.available)}
-              onClick={() => setDictManagerOpen(true)}
+              onClick={() => {
+                setDictManagerInitialTab("installed");
+                setDictManagerOpen(true);
+              }}
               className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium text-ink dark:text-ink-dark border border-line dark:border-line-dark rounded px-3 py-1.5 hover:bg-surface dark:hover:bg-surface-dark disabled:opacity-50"
             >
               <BookOpen size={13} /> จัดการชุดพจนานุกรม
@@ -1632,6 +1689,17 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
                 <Upload size={13} />
               )}
               นำเข้า Pack (.json)
+            </button>
+            <button
+              type="button"
+              disabled={dictImporting || (dictStats !== null && !dictStats.available)}
+              onClick={() => {
+                setDictManagerInitialTab("catalog");
+                setDictManagerOpen(true);
+              }}
+              className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium bg-ai-600 hover:bg-ai-700 text-white rounded px-3 py-1.5 disabled:opacity-50"
+            >
+              <Download size={13} /> ดาวน์โหลด Pack
             </button>
           </div>
 
@@ -1713,6 +1781,7 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
 
         <DictionaryManagerModal
           open={dictManagerOpen}
+          initialTab={dictManagerInitialTab}
           onClose={() => setDictManagerOpen(false)}
           onChanged={() => void refreshDictStats()}
           dictionaryEnabled={dictEnabled}

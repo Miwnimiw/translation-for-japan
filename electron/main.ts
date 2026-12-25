@@ -156,6 +156,8 @@ let serverStopping = false;
 let nextServerReady = false;
 let isQuitting = false;
 let shortcutRegistered = false;
+let toggleShortcutRegistered = false;
+let shortcutRecordingPaused = false;
 let captureInProgress = false;
 let hiddenForCapture = false;
 let mainWindowHiddenAtMs = 0;
@@ -172,6 +174,7 @@ let armedCapture: ArmedCaptureState | null = null;
 // ─── Settings ─────────────────────────────────────────────────────────────────
 interface AppSettings {
   shortcut: string;
+  toggleWindowShortcut: string;
   startWithWindows: boolean;
   minimizeToTray: boolean;
   ocrEngine: OcrEngineSetting;
@@ -180,6 +183,7 @@ interface AppSettings {
 
 const DEFAULT_SETTINGS: AppSettings = {
   shortcut: "CommandOrControl+Shift+E",
+  toggleWindowShortcut: "",
   startWithWindows: false,
   minimizeToTray: true,
   ocrEngine: "auto",
@@ -202,6 +206,9 @@ function loadSettings(): AppSettings {
       const merged: AppSettings = {
         ...DEFAULT_SETTINGS,
         ...parsed,
+        shortcut: typeof parsed?.shortcut === "string" ? parsed.shortcut.trim() : DEFAULT_SETTINGS.shortcut,
+        toggleWindowShortcut:
+          typeof parsed?.toggleWindowShortcut === "string" ? parsed.toggleWindowShortcut.trim() : "",
         ocrEngine: normalizeOcrEngine(parsed?.ocrEngine),
         defaultLanguage: normalizePreferredLanguage(parsed?.defaultLanguage),
       };
@@ -683,13 +690,28 @@ function createMainWindow(): BrowserWindow {
   });
 
   win.on("close", (e) => {
+    if (shortcutRecordingPaused) {
+      shortcutRecordingPaused = false;
+      registerShortcut();
+    }
     if (!isQuitting && loadSettings().minimizeToTray) {
       e.preventDefault();
       win.hide();
     }
   });
 
+  win.on("blur", () => {
+    if (shortcutRecordingPaused) {
+      shortcutRecordingPaused = false;
+      registerShortcut();
+    }
+  });
+
   win.on("closed", () => {
+    if (shortcutRecordingPaused) {
+      shortcutRecordingPaused = false;
+      registerShortcut();
+    }
     if (mainWindow === win) mainWindow = null;
   });
 
@@ -705,6 +727,20 @@ function showMainWindow(): void {
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
+}
+
+function toggleMainWindow(): void {
+  if (
+    mainWindow &&
+    !mainWindow.isDestroyed() &&
+    mainWindow.isVisible() &&
+    !mainWindow.isMinimized() &&
+    mainWindow.isFocused()
+  ) {
+    mainWindow.hide();
+    return;
+  }
+  showMainWindow();
 }
 
 async function bootApp(): Promise<void> {
@@ -746,18 +782,30 @@ async function bootApp(): Promise<void> {
 }
 
 // ─── System Tray ──────────────────────────────────────────────────────────────
-function createTray(): void {
-  const icon = fs.existsSync(ICON_PNG)
-    ? nativeImage.createFromPath(ICON_PNG).resize({ width: 16, height: 16 })
-    : nativeImage.createEmpty();
+function formatShortcutForTray(acc: string): string {
+  const trimmed = acc.trim();
+  if (!trimmed) return "";
+  return trimmed
+    .split("+")
+    .map((t) => (t === "CommandOrControl" ? "Ctrl" : t))
+    .join("+");
+}
 
-  tray = new Tray(icon);
-  tray.setToolTip("Kotoba Translator");
+function updateTrayMenu(): void {
+  if (!tray) return;
+  const settings = loadSettings();
+  const captureLabel = formatShortcutForTray(settings.shortcut);
+  const toggleLabel = formatShortcutForTray(settings.toggleWindowShortcut);
 
   const contextMenu = Menu.buildFromTemplate([
-    { label: "เปิดโปรแกรม", click: () => showMainWindow() },
     {
-      label: "จับข้อความจากหน้าจอ (Ctrl+Shift+E)",
+      label: toggleLabel ? `เปิดโปรแกรม (${toggleLabel})` : "เปิดโปรแกรม",
+      click: () => showMainWindow(),
+    },
+    {
+      label: captureLabel
+        ? `จับข้อความจากหน้าจอ (${captureLabel})`
+        : "จับข้อความจากหน้าจอ",
       click: () => triggerScreenCapture(),
     },
     { type: "separator" },
@@ -765,32 +813,97 @@ function createTray(): void {
   ]);
 
   tray.setContextMenu(contextMenu);
+  if (settings.shortcut && !shortcutRegistered) {
+    tray.setToolTip(`Kotoba Translator — shortcut ${captureLabel} unavailable`);
+  } else {
+    tray.setToolTip("Kotoba Translator");
+  }
+}
+
+function createTray(): void {
+  const icon = fs.existsSync(ICON_PNG)
+    ? nativeImage.createFromPath(ICON_PNG).resize({ width: 16, height: 16 })
+    : nativeImage.createEmpty();
+
+  tray = new Tray(icon);
+  updateTrayMenu();
   tray.on("double-click", () => showMainWindow());
 }
 
-// ─── Global Shortcut ──────────────────────────────────────────────────────────
+// ─── Global Shortcuts ─────────────────────────────────────────────────────────
 let registeredShortcut: string | null = null;
+let registeredToggleShortcut: string | null = null;
+
+function unregisterManagedShortcuts(): void {
+  if (registeredShortcut) {
+    try {
+      globalShortcut.unregister(registeredShortcut);
+    } catch {
+      /* ignore */
+    }
+    registeredShortcut = null;
+  }
+  if (registeredToggleShortcut) {
+    try {
+      globalShortcut.unregister(registeredToggleShortcut);
+    } catch {
+      /* ignore */
+    }
+    registeredToggleShortcut = null;
+  }
+}
 
 function registerShortcut(): void {
-  const shortcut = loadSettings().shortcut || DEFAULT_SETTINGS.shortcut;
-  if (registeredShortcut) globalShortcut.unregister(registeredShortcut);
-  registeredShortcut = null;
+  unregisterManagedShortcuts();
+  if (shortcutRecordingPaused) {
+    return;
+  }
 
-  try {
-    shortcutRegistered = globalShortcut.register(shortcut, () => {
-      triggerScreenCapture();
-    });
-  } catch (err) {
-    console.error("[Kotoba] Invalid shortcut:", shortcut, err);
+  const settings = loadSettings();
+  const captureAcc = settings.shortcut.trim();
+  const toggleAcc = settings.toggleWindowShortcut.trim();
+
+  if (!captureAcc) {
     shortcutRegistered = false;
+  } else {
+    try {
+      shortcutRegistered = globalShortcut.register(captureAcc, () => {
+        triggerScreenCapture();
+      });
+    } catch (err) {
+      console.error("[Kotoba] Invalid capture shortcut:", captureAcc, err);
+      shortcutRegistered = false;
+    }
+    if (shortcutRegistered) {
+      registeredShortcut = captureAcc;
+    } else {
+      console.warn(`[Kotoba] Could not register shortcut: ${captureAcc} (in use by another app?)`);
+    }
   }
 
-  if (shortcutRegistered) {
-    registeredShortcut = shortcut;
+  if (!toggleAcc) {
+    toggleShortcutRegistered = false;
+  } else if (captureAcc && toggleAcc.toLowerCase() === captureAcc.toLowerCase()) {
+    toggleShortcutRegistered = false;
   } else {
-    console.warn(`[Kotoba] Could not register shortcut: ${shortcut} (in use by another app?)`);
-    tray?.setToolTip(`Kotoba Translator — shortcut ${shortcut} unavailable`);
+    try {
+      toggleShortcutRegistered = globalShortcut.register(toggleAcc, () => {
+        toggleMainWindow();
+      });
+    } catch (err) {
+      console.error("[Kotoba] Invalid toggle-window shortcut:", toggleAcc, err);
+      toggleShortcutRegistered = false;
+    }
+    if (toggleShortcutRegistered) {
+      registeredToggleShortcut = toggleAcc;
+    } else {
+      console.warn(
+        `[Kotoba] Could not register toggle-window shortcut: ${toggleAcc} (in use by another app?)`
+      );
+    }
   }
+
+  updateTrayMenu();
 }
 
 // ─── Screen Capture Overlay (Phase 1 Instant Overlay + Phase 2 OcrJob) ────────
@@ -1535,6 +1648,7 @@ function fromOverlay(event: Electron.IpcMainEvent): boolean {
 function getDesktopStatus() {
   const { source } = resolveApiKey();
   const { statuses: cloudKeyStatuses } = resolveAllCloudApiKeys();
+  const settings = loadSettings();
   return {
     version: app.getVersion(),
     mode: APP_MODE,
@@ -1544,8 +1658,18 @@ function getDesktopStatus() {
     isPortable: IS_PORTABLE,
     userDataPath: USER_DATA,
     migrationStatus: MIGRATION_RESULT.status,
-    shortcut: registeredShortcut ?? loadSettings().shortcut,
+    shortcut: settings.shortcut,
     shortcutRegistered,
+    shortcutStatuses: {
+      captureScreen: {
+        shortcut: settings.shortcut,
+        registered: shortcutRegistered,
+      },
+      toggleWindow: {
+        shortcut: settings.toggleWindowShortcut,
+        registered: toggleShortcutRegistered,
+      },
+    },
     apiKeyConfigured: source !== "none",
     apiKeySource: source,
     apiKeyEncrypted: source === "saved" ? safeStorage.isEncryptionAvailable() : null,
@@ -1697,7 +1821,10 @@ function setupIPC(): void {
   ipcMain.handle("save-settings", (event, settings: Partial<AppSettings>) => {
     if (!fromApp(event) || !settings || typeof settings !== "object") return false;
     const clean: Partial<AppSettings> = {};
-    if (typeof settings.shortcut === "string") clean.shortcut = settings.shortcut;
+    if (typeof settings.shortcut === "string") clean.shortcut = settings.shortcut.trim();
+    if (typeof settings.toggleWindowShortcut === "string") {
+      clean.toggleWindowShortcut = settings.toggleWindowShortcut.trim();
+    }
     if (typeof settings.startWithWindows === "boolean") clean.startWithWindows = settings.startWithWindows;
     if (typeof settings.minimizeToTray === "boolean") clean.minimizeToTray = settings.minimizeToTray;
     if (
@@ -1711,7 +1838,9 @@ function setupIPC(): void {
       clean.defaultLanguage = settings.defaultLanguage;
     }
     saveSettings(clean);
-    if (clean.shortcut) registerShortcut();
+    if (clean.shortcut !== undefined || clean.toggleWindowShortcut !== undefined) {
+      registerShortcut();
+    }
     if (typeof clean.startWithWindows === "boolean") {
       app.setLoginItemSettings({
         openAtLogin: clean.startWithWindows,
@@ -1719,6 +1848,59 @@ function setupIPC(): void {
       });
     }
     return true;
+  });
+
+  ipcMain.handle("set-shortcut-recording", (event, paused: unknown) => {
+    if (!fromApp(event)) return false;
+    const nextPaused = Boolean(paused);
+    shortcutRecordingPaused = nextPaused;
+    if (nextPaused) {
+      unregisterManagedShortcuts();
+    } else {
+      registerShortcut();
+    }
+    return true;
+  });
+
+  ipcMain.handle("update-global-keybind", (event, actionId: unknown, accelerator: unknown) => {
+    if (!fromApp(event)) return { ok: false, registered: false, error: "forbidden" };
+    if (actionId !== "captureScreen" && actionId !== "toggleWindow") {
+      return { ok: false, registered: false, error: "คำสั่งคีย์ลัดไม่ถูกต้อง" };
+    }
+    if (typeof accelerator !== "string" || accelerator.length > 64) {
+      return { ok: false, registered: false, error: "รูปแบบคีย์ลัดไม่ถูกต้อง" };
+    }
+    const cleanAcc = accelerator.trim();
+    const patch: Partial<AppSettings> =
+      actionId === "captureScreen"
+        ? { shortcut: cleanAcc }
+        : { toggleWindowShortcut: cleanAcc };
+
+    try {
+      shortcutRecordingPaused = false;
+      saveSettings(patch);
+      registerShortcut();
+      const registered =
+        actionId === "captureScreen" ? shortcutRegistered : toggleShortcutRegistered;
+      return {
+        ok: true,
+        registered,
+        status: getDesktopStatus(),
+        ...(cleanAcc && !registered
+          ? {
+              error:
+                "บันทึกคีย์ลัดแล้ว แต่ไม่สามารถลงทะเบียนกับ Windows ได้ (อาจซ้ำกับโปรแกรมอื่นหรือรูปแบบไม่รองรับ)",
+            }
+          : {}),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        registered: false,
+        status: getDesktopStatus(),
+        error: err instanceof Error ? err.message : "บันทึกคีย์ลัดไม่สำเร็จ",
+      };
+    }
   });
 
   ipcMain.handle("open-external", (event, url: string) => {

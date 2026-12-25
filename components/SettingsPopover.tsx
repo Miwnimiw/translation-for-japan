@@ -5,6 +5,13 @@ import { usePathname } from "next/navigation";
 import { Settings, X } from "lucide-react";
 import SettingsPanel from "./SettingsPanel";
 import { useMotionPreferences } from "@/hooks/useMotionPreferences";
+import {
+  getKeybinds,
+  isEditableEventTarget,
+  isKeybindRecordingActive,
+  matchesKeyboardEvent,
+  subscribeKeybinds,
+} from "@/lib/keybinds";
 
 export default function SettingsPopover() {
   const pathname = usePathname();
@@ -78,10 +85,11 @@ export default function SettingsPopover() {
     return () => clearScheduledAnimations();
   }, [clearScheduledAnimations]);
 
-  // Escape key handling while open.
+  // Escape key handling while open (never closes while recording a custom keybind).
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isKeybindRecordingActive()) return;
       if (e.key === "Escape") {
         e.preventDefault();
         close();
@@ -90,6 +98,32 @@ export default function SettingsPopover() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isOpen, close]);
+
+  // Custom keybind toggle for Settings popup (default: Ctrl + ,)
+  useEffect(() => {
+    if (pathname === "/settings") return;
+    let openSettingsAcc = getKeybinds().openSettings;
+    const unsub = subscribeKeybinds((next) => {
+      openSettingsAcc = next.openSettings;
+    });
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isKeybindRecordingActive()) return;
+      if (!openSettingsAcc) return;
+      if (e.isComposing) return;
+      // Allow Ctrl/Alt combos even inside inputs, but block bare single keys inside inputs
+      const hasMod = e.ctrlKey || e.metaKey || e.altKey;
+      if (!hasMod && isEditableEventTarget(e.target)) return;
+      if (matchesKeyboardEvent(e, openSettingsAcc)) {
+        e.preventDefault();
+        toggle();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      unsub();
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [pathname, toggle]);
 
   // Prevent background scrolling while popup is mounted.
   useEffect(() => {

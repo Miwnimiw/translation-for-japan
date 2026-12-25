@@ -8,7 +8,7 @@
     "build": "next build && node scripts/prepare-standalone.mjs",
     "start": "next start",
     "lint": "next lint",
-    "test:unit": "npm run electron:compile && node --test tests/",
+    "test:unit": "npm run electron:compile && node scripts/run-unit-tests.mjs",
     "dict:build": "node scripts/build-starter-dict.mjs",
     "pack:prep": "node scripts/pipeline/prep-jmdict.mjs",
     "pack:prep:v16": "node scripts/pipeline/prep-jmdict-v16.mjs",

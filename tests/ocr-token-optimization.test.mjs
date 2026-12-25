@@ -8,33 +8,49 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const ts = require("typescript");
 
-function loadTsModule(relPath, customRequire = require) {
+function loadTsModule(relPath, moduleOverrides = {}) {
   const fullPath = path.resolve(relPath);
-  const source = fs.readFileSync(fullPath, "utf-8");
-  const transpiled = ts.transpileModule(source, {
-    compilerOptions: {
-      module: ts.ModuleKind.CommonJS,
-      target: ts.ScriptTarget.ES2020,
-      esModuleInterop: true,
-    },
-  });
-  const mod = { exports: {} };
-  const wrapper = vm.runInThisContext(
-    `(function(exports, require, module, __filename, __dirname) {\n${transpiled.outputText}\n})`,
-    { filename: fullPath }
-  );
-  wrapper(mod.exports, customRequire, mod, fullPath, path.dirname(fullPath));
-  return mod.exports;
+  const cache = new Map();
+
+  function compileAndRun(absPath) {
+    if (cache.has(absPath)) return cache.get(absPath).exports;
+    const source = fs.readFileSync(absPath, "utf-8");
+    const transpiled = ts.transpileModule(source, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2020,
+        esModuleInterop: true,
+      },
+    });
+    const mod = { exports: {} };
+    cache.set(absPath, mod);
+
+    const localRequire = (specifier) => {
+      if (Object.prototype.hasOwnProperty.call(moduleOverrides, specifier)) {
+        return moduleOverrides[specifier];
+      }
+      if (specifier.startsWith(".")) {
+        const base = path.resolve(path.dirname(absPath), specifier);
+        const tsCandidate = base.endsWith(".ts") ? base : `${base}.ts`;
+        if (fs.existsSync(tsCandidate)) return compileAndRun(tsCandidate);
+      }
+      return require(specifier);
+    };
+
+    const wrapper = vm.runInThisContext(
+      `(function(exports, require, module, __filename, __dirname) {\n${transpiled.outputText}\n})`,
+      { filename: absPath }
+    );
+    wrapper(mod.exports, localRequire, mod, absPath, path.dirname(absPath));
+    return mod.exports;
+  }
+
+  return compileAndRun(fullPath);
 }
 
 function loadGeminiModules() {
   const rlMod = loadTsModule("lib/gemini-rate-limiter.ts");
-  const schemasMod = loadTsModule("lib/schemas.ts");
-  const geminiMod = loadTsModule("lib/gemini.ts", (specifier) => {
-    if (specifier === "./gemini-rate-limiter") return rlMod;
-    if (specifier === "./schemas") return schemasMod;
-    return require(specifier);
-  });
+  const geminiMod = loadTsModule("lib/gemini.ts");
   return { rlMod, geminiMod };
 }
 
@@ -120,7 +136,10 @@ test("Phase 2: client OCR upload/capture preprocessing clamps <= 1280px and pres
 test("Phase 3: Desktop default ocrEngine is 'auto' and Electron upload IPC is wired", () => {
   const mainSrc = fs.readFileSync(path.resolve("electron/main.ts"), "utf-8");
   const preloadSrc = fs.readFileSync(path.resolve("electron/preload.ts"), "utf-8");
-  const ocrPageSrc = fs.readFileSync(path.resolve("app/ocr/page.tsx"), "utf-8");
+  const ocrPageSrc = [
+    fs.readFileSync(path.resolve("app/ocr/page.tsx"), "utf-8"),
+    fs.readFileSync(path.resolve("hooks/useOcrFlow.ts"), "utf-8"),
+  ].join("\n");
   const panelSrc = fs.readFileSync(path.resolve("components/SettingsPanel.tsx"), "utf-8");
 
   assert.ok(mainSrc.includes('ocrEngine: "auto"'), "DEFAULT_SETTINGS.ocrEngine must default to 'auto'");
@@ -150,27 +169,42 @@ test("Phase 4: @google/genai migration resolves thinkingBudget: 0, guards legacy
     extractGeminiRetryDelay,
   } = geminiMod;
 
-  // Default thinkingBudget: 0 on 2.5+, 3+, and -latest aliases
-  assert.deepEqual(resolveOcrThinkingConfig("gemini-flash-lite-latest", {}), { thinkingBudget: 0 });
+  // Gemini 3+ and -latest aliases use thinkingLevel: MINIMAL; Gemini 2.5 uses thinkingBudget: 0
+  assert.deepEqual(resolveOcrThinkingConfig("gemini-flash-lite-latest", {}), {
+    thinkingLevel: "MINIMAL",
+  });
+  assert.deepEqual(resolveOcrThinkingConfig("gemini-3.8-flash", {}), {
+    thinkingLevel: "MINIMAL",
+  });
   assert.deepEqual(resolveOcrThinkingConfig("gemini-2.5-flash", {}), { thinkingBudget: 0 });
-  assert.deepEqual(resolveOcrThinkingConfig("gemini-3.8-flash", {}), { thinkingBudget: 0 });
 
   // Legacy 1.5 / 2.0 non-thinking models omit thinkingConfig
   assert.equal(resolveOcrThinkingConfig("gemini-2.0-flash-lite", {}), undefined);
   assert.equal(resolveOcrThinkingConfig("gemini-1.5-flash", {}), undefined);
 
-  // Explicit env override
+  // Explicit env overrides
   assert.equal(resolveOcrThinkingConfig("gemini-2.5-flash", { GEMINI_OCR_THINKING_BUDGET: "none" }), undefined);
+  assert.equal(resolveOcrThinkingConfig("gemini-flash-lite-latest", { GEMINI_OCR_THINKING_LEVEL: "none" }), undefined);
   assert.deepEqual(resolveOcrThinkingConfig("gemini-2.5-flash", { GEMINI_OCR_THINKING_BUDGET: "128" }), {
     thinkingBudget: 128,
   });
 
-  // Unsupported thinkingConfig HTTP 400 detector
+  // Unsupported thinkingConfig HTTP 400 detector (both explicit and generic INVALID_ARGUMENT, never API_KEY_INVALID)
   const badThinkingErr = Object.assign(
     new Error('{"error":{"code":400,"message":"Invalid JSON payload received. Unknown name \\"thinkingConfig\\" at generation_config"}}'),
     { status: 400 }
   );
+  const generic400Err = Object.assign(
+    new Error('{"error":{"code":400,"message":"Request contains an invalid argument.","status":"INVALID_ARGUMENT"}}'),
+    { status: 400 }
+  );
+  const badKey400Err = Object.assign(
+    new Error('{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}'),
+    { status: 400 }
+  );
   assert.equal(isUnsupportedThinkingConfigError(badThinkingErr), true);
+  assert.equal(isUnsupportedThinkingConfigError(generic400Err), true);
+  assert.equal(isUnsupportedThinkingConfigError(badKey400Err), false);
 
   // @google/genai ApiError JSON parsing for QuotaFailure + RetryInfo
   const genai429Err = Object.assign(
@@ -220,9 +254,9 @@ test("Phase 4: @google/genai migration resolves thinkingBudget: 0, guards legacy
 
   // Regression guard: @google/genai MUST default to v1beta so gemini-flash-lite-latest never 404s on /v1/
   assert.equal(geminiMod.GEMINI_API_VERSION, "v1beta");
-  const geminiSrc = fs.readFileSync(path.resolve("lib/gemini.ts"), "utf-8");
+  const geminiClientSrc = fs.readFileSync(path.resolve("lib/gemini/client.ts"), "utf-8");
   assert.ok(
-    geminiSrc.includes("new GoogleGenAI({ apiKey: key, apiVersion: GEMINI_API_VERSION })"),
+    geminiClientSrc.includes("new GoogleGenAI({ apiKey: key, apiVersion: GEMINI_API_VERSION })"),
     "getClient must pass apiVersion: GEMINI_API_VERSION (v1beta) to GoogleGenAI"
   );
 });

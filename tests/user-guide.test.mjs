@@ -240,11 +240,22 @@ test("USER_GUIDE_CONTENT preserves exact verified UI labels, exact error message
   }
 
   // Cross-check every exact error message against the live source files
-  const geminiSrc = fs.readFileSync(path.resolve("lib/gemini.ts"), "utf-8");
+  const geminiSrc = [
+    "lib/gemini.ts",
+    "lib/gemini/errors.ts",
+    "lib/gemini/runtime.ts",
+    "lib/gemini/client.ts",
+    "lib/gemini/tasks.ts",
+  ]
+    .map((p) => fs.readFileSync(path.resolve(p), "utf-8"))
+    .join("\n");
   const cloudLlmSrc = fs.readFileSync(path.resolve("lib/cloud-llm.ts"), "utf-8");
   const localLlmSrc = fs.readFileSync(path.resolve("lib/local-llm.ts"), "utf-8");
   const localAiUiSrc = fs.readFileSync(path.resolve("lib/local-ai-ui.ts"), "utf-8");
-  const translationPageSrc = fs.readFileSync(path.resolve("app/translation/page.tsx"), "utf-8");
+  const translationPageSrc = [
+    fs.readFileSync(path.resolve("app/translation/page.tsx"), "utf-8"),
+    fs.readFileSync(path.resolve("hooks/useTranslationFlow.ts"), "utf-8"),
+  ].join("\n");
 
   const errors = guideMod.USER_GUIDE_CONTENT.quotaErrors.errors;
   const geminiErrors = errors.filter((e) => e.group === "gemini");

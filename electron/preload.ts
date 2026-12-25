@@ -4,6 +4,11 @@ type CloudKeyProviderId = "openai" | "openrouter" | "groq" | "deepseek" | "anthr
 type CloudKeySource = "saved" | "environment" | "env-file" | "none";
 type CloudKeyStatusMap = Record<CloudKeyProviderId, { configured: boolean; source: CloudKeySource }>;
 
+interface DesktopShortcutStatusMap {
+  captureScreen: { shortcut: string; registered: boolean };
+  toggleWindow: { shortcut: string; registered: boolean };
+}
+
 interface DesktopStatus {
   version: string;
   mode: "development" | "preview" | "production" | "portable";
@@ -15,6 +20,7 @@ interface DesktopStatus {
   migrationStatus: string;
   shortcut: string;
   shortcutRegistered: boolean;
+  shortcutStatuses?: DesktopShortcutStatusMap;
   apiKeyConfigured: boolean;
   apiKeySource: "saved" | "environment" | "env-file" | "none";
   apiKeyEncrypted: boolean | null;
@@ -22,11 +28,18 @@ interface DesktopStatus {
 }
 
 type KeyResult = { ok: boolean; error?: string; status?: DesktopStatus };
+type GlobalKeybindUpdateResult = {
+  ok: boolean;
+  registered: boolean;
+  status?: DesktopStatus;
+  error?: string;
+};
 type OcrEngineSetting = "auto" | "windows" | "gemini";
 type PreferredLanguageSetting = "Japanese" | "English";
 
 interface DesktopSettings {
   shortcut: string;
+  toggleWindowShortcut?: string;
   startWithWindows: boolean;
   minimizeToTray: boolean;
   ocrEngine: OcrEngineSetting;
@@ -82,6 +95,17 @@ contextBridge.exposeInMainWorld("electronAPI", {
   /** Save desktop settings */
   saveSettings: (settings: Partial<DesktopSettings>): Promise<boolean> =>
     ipcRenderer.invoke("save-settings", settings),
+
+  /** Pause/resume OS global shortcuts while recording a new custom keybind */
+  setShortcutRecording: (paused: boolean): Promise<boolean> =>
+    ipcRenderer.invoke("set-shortcut-recording", paused),
+
+  /** Update and register a global desktop keybind immediately */
+  updateGlobalKeybind: (
+    actionId: "captureScreen" | "toggleWindow",
+    accelerator: string
+  ): Promise<GlobalKeybindUpdateResult> =>
+    ipcRenderer.invoke("update-global-keybind", actionId, accelerator),
 
   /** Open URL in default browser */
   openExternal: (url: string): Promise<void> =>

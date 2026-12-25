@@ -6,12 +6,38 @@ import {
   getGeminiTelemetry,
   isGeminiAbortError,
 } from "@/lib/gemini";
+import { buildIpRateLimitHeaders, checkIpRateLimit } from "@/lib/ip-rate-limiter";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 // Returns only a boolean connectivity status and active model name — never the key itself.
 export async function GET(req: NextRequest) {
+  const ipRateLimit = checkIpRateLimit(req, "status");
+  if (!ipRateLimit.allowed) {
+    return NextResponse.json(
+      {
+        success: false,
+        connected: false,
+        reason: "rate_limited",
+        model: GEMINI_MODEL,
+        message: ipRateLimit.message,
+        cached: false,
+        retryAfterSeconds: ipRateLimit.retryAfterSeconds,
+        error: {
+          code: ipRateLimit.code,
+          message: ipRateLimit.message,
+          retryAfterSeconds: ipRateLimit.retryAfterSeconds,
+        },
+        telemetry: getGeminiTelemetry(),
+      },
+      {
+        status: 429,
+        headers: buildIpRateLimitHeaders(ipRateLimit),
+      }
+    );
+  }
+
   const forceParam = req.nextUrl?.searchParams?.get("force");
   const forceRefresh = forceParam === "1" || forceParam === "true";
 

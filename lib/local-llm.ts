@@ -1,13 +1,16 @@
 import {
   type ModelTranslationOutput,
+  type OcrProofreadOutput,
   type SourceLanguageChoiceType,
   type TargetLanguageType,
   type VocabularyResultType,
 } from "./schemas";
 import {
+  buildOcrProofreadPromptMessages,
   buildTranslationPromptMessages,
   buildVocabularyPromptMessages,
   isPlainObject,
+  parseOcrProofreadModelJson,
   parseTranslationModelJson,
   parseVocabularyModelJson,
   tryExtractJsonObject,
@@ -505,5 +508,37 @@ export async function translateVocabularyLocal(
     throw new LocalLlmError("LOCAL_AI_INVALID_JSON", parsed.error);
   }
 
+  return parsed.data;
+}
+
+/**
+ * Proofreads OCR text (fixing misreads and stripping unrelated stray artifacts without translating)
+ * using a loopback OpenAI-compatible Local AI endpoint (0 Token).
+ */
+export async function proofreadOcrTextLocal(
+  text: string,
+  config: LocalAiConfig,
+  options?: LocalLlmRequestOptions
+): Promise<OcrProofreadOutput> {
+  const trimmedText = typeof text === "string" ? text.trim() : "";
+  if (!trimmedText) {
+    throw new LocalLlmError("LOCAL_AI_INVALID_JSON");
+  }
+
+  const prompt = buildOcrProofreadPromptMessages(trimmedText);
+  const rawAssistantText = await requestLocalChatCompletion(
+    config,
+    [
+      { role: "system", content: prompt.system },
+      { role: "user", content: prompt.user },
+    ],
+    options
+  );
+
+  const rawJson = extractJsonPayload(rawAssistantText);
+  const parsed = parseOcrProofreadModelJson(rawJson, trimmedText);
+  if (!parsed.ok) {
+    throw new LocalLlmError("LOCAL_AI_INVALID_JSON", parsed.error);
+  }
   return parsed.data;
 }

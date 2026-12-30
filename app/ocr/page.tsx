@@ -3,6 +3,8 @@
 import { Loader2, RotateCcw, X } from "lucide-react";
 import ScreenRegionSelector from "@/components/ScreenRegionSelector";
 import OcrResultModal from "@/components/OcrResultModal";
+import SentenceWordsPanel from "@/components/SentenceWordsPanel";
+import GrammarMatchPanel from "@/components/GrammarMatchPanel";
 import OcrCaptureBanner from "@/components/ocr/OcrCaptureBanner";
 import OcrSourcePanels from "@/components/ocr/OcrSourcePanels";
 import OcrExtractedTextBox from "@/components/ocr/OcrExtractedTextBox";
@@ -89,11 +91,18 @@ export default function OcrPage() {
         onTextChange={flow.setText}
         isElectron={flow.isElectron}
         lastElectronJobMeta={flow.lastElectronJobMeta}
+        cleanupState={flow.ocrCleanup}
         isOcrLoading={flow.isOcrLoading}
+        isProofreading={flow.isProofreading}
+        proofreadError={flow.aiProofreadError}
+        proofreadNote={flow.aiProofreadNote}
         translating={flow.translating}
         hasTranslationData={Boolean(flow.translationData)}
         copied={flow.copied}
         onRereadWithGemini={flow.handleRereadWithGemini}
+        onRestoreRawText={flow.handleRestoreRawOcrText}
+        onReapplyCleanup={flow.handleReapplyOcrCleanup}
+        onAiProofread={() => void flow.handleAiProofreadOcrText()}
         onTranslateJapan={() => void flow.runDirectTranslate("Japanese")}
         onTranslateEnglish={() => void flow.runDirectTranslate("English")}
         onCopy={() => void flow.handleCopy()}
@@ -127,24 +136,35 @@ export default function OcrPage() {
 
       {/* Translation Result Card (if user translates here) */}
       {flow.translationData && (
-        <OcrTranslationResultCard
-          translationData={flow.translationData}
-          translationSource={flow.translationSource}
-          localAiModel={flow.localAiModel}
-          cloudAiInfo={flow.cloudAiInfo}
-          dictView={flow.dictView}
-          translating={flow.translating}
-          copiedTranslation={flow.copiedTranslation}
-          savedTextFeedback={flow.savedTextFeedback}
-          savedCard={flow.savedCard}
-          showDuplicateNotice={Boolean(flow.pendingDupCard)}
-          onRetranslate={flow.handleRetranslateDirect}
-          onCopyTranslation={(val) => void flow.handleCopyTranslation(val)}
-          onSaveText={flow.handleSaveText}
-          onAddFlashcard={flow.handleAddFlashcard}
-          onConfirmAddDuplicateCard={flow.handleConfirmAddDuplicateCard}
-          onDismissDuplicateCard={() => flow.setPendingDupCard(null)}
-        />
+        <>
+          <OcrTranslationResultCard
+            translationData={flow.translationData}
+            translationSource={flow.translationSource}
+            localAiModel={flow.localAiModel}
+            cloudAiInfo={flow.cloudAiInfo}
+            dictView={flow.dictView}
+            translating={flow.translating}
+            copiedTranslation={flow.copiedTranslation}
+            savedTextFeedback={flow.savedTextFeedback}
+            savedCard={flow.savedCard}
+            showDuplicateNotice={Boolean(flow.pendingDupCard)}
+            onRetranslate={flow.handleRetranslateDirect}
+            onCopyTranslation={(val) => void flow.handleCopyTranslation(val)}
+            onSaveText={flow.handleSaveText}
+            onAddFlashcard={flow.handleAddFlashcard}
+            onConfirmAddDuplicateCard={flow.handleConfirmAddDuplicateCard}
+            onDismissDuplicateCard={() => flow.setPendingDupCard(null)}
+          />
+          <SentenceWordsPanel
+            text={flow.translationData.originalText}
+            sourceLanguage={flow.translationData.sourceLanguage}
+            isSingleWordDictionaryHit={flow.translationSource === "dictionary"}
+          />
+          <GrammarMatchPanel
+            text={flow.translationData.originalText}
+            sourceLanguage={flow.translationData.sourceLanguage}
+          />
+        </>
       )}
 
       {/* Screen Region Selection Overlay */}
@@ -161,9 +181,16 @@ export default function OcrPage() {
         <OcrResultModal
           initialText={flow.modalText}
           engineMeta={flow.isElectron ? flow.lastElectronJobMeta : null}
+          cleanupState={flow.ocrCleanup}
           isRereading={flow.isElectron && flow.isOcrLoading}
           rereadError={flow.isElectron ? flow.ocrError : null}
+          isProofreading={flow.isProofreading}
+          proofreadError={flow.aiProofreadError}
+          proofreadNote={flow.aiProofreadNote}
           onRereadWithGemini={flow.isElectron ? flow.handleRereadWithGemini : undefined}
+          onRestoreRawText={flow.handleRestoreRawOcrText}
+          onReapplyCleanup={flow.handleReapplyOcrCleanup}
+          onAiProofread={(val) => void flow.handleAiProofreadOcrText(val)}
           onConfirm={flow.handleModalConfirm}
           onCaptureAgain={flow.handleModalCaptureAgain}
           onCancel={flow.handleModalCancel}

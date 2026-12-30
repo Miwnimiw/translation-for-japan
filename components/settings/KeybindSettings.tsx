@@ -11,6 +11,7 @@ import {
   formatHeldModifiers,
   getKeybinds,
   keyboardEventToAccelerator,
+  mouseEventToAccelerator,
   resetAllKeybinds,
   saveKeybinds,
   setKeybindRecordingActive,
@@ -53,11 +54,15 @@ export default function KeybindSettings({
 }: KeybindSettingsProps) {
   const [keybinds, setKeybinds] = useState<KeybindMap>({ ...DEFAULT_KEYBINDS });
   const [recordingId, setRecordingId] = useState<KeybindActionId | null>(null);
-  const [livePreview, setLivePreview] = useState<string>("กดปุ่มที่ต้องการ...");
-  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [livePreview, setLivePreview] = useState<string>("กดปุ่มคีย์บอร์ด หรือปุ่มเมาส์...");
+  const [feedback, setFeedback] = useState<{
+    kind: "success" | "warning" | "error";
+    text: string;
+  } | null>(null);
   const [busyActionId, setBusyActionId] = useState<KeybindActionId | "all" | null>(null);
 
   const recordingIdRef = useRef<KeybindActionId | null>(null);
+  const suppressAuxUntilRef = useRef<number>(0);
   const isMountedRef = useRef(true);
 
   useEffect(() => {
@@ -99,7 +104,7 @@ export default function KeybindSettings({
   const stopRecording = useCallback(() => {
     recordingIdRef.current = null;
     setRecordingId(null);
-    setLivePreview("กดปุ่มที่ต้องการ...");
+    setLivePreview("กดปุ่มคีย์บอร์ด หรือปุ่มเมาส์...");
     setKeybindRecordingActive(false);
     void window.electronAPI?.setShortcutRecording?.(false);
   }, []);
@@ -108,7 +113,7 @@ export default function KeybindSettings({
     setFeedback(null);
     recordingIdRef.current = actionId;
     setRecordingId(actionId);
-    setLivePreview("กดปุ่มที่ต้องการ...");
+    setLivePreview("กดปุ่มคีย์บอร์ด หรือปุ่มเมาส์...");
     setKeybindRecordingActive(true);
     void window.electronAPI?.setShortcutRecording?.(true);
   }, []);
@@ -117,7 +122,7 @@ export default function KeybindSettings({
     async (actionId: KeybindActionId, rawAccelerator: string) => {
       const checked = validateKeybind(actionId, rawAccelerator);
       if (!checked.ok) {
-        setFeedback({ ok: false, text: checked.error || "คีย์ลัดนี้ไม่รองรับ" });
+        setFeedback({ kind: "error", text: checked.error || "คีย์ลัดนี้ไม่รองรับ" });
         stopRecording();
         return;
       }
@@ -135,23 +140,25 @@ export default function KeybindSettings({
             const updated = saveKeybinds({ [actionId]: nextAcc });
             setKeybinds(updated);
             if (res.error) {
-              setFeedback({ ok: false, text: res.error });
+              setFeedback({ kind: "error", text: res.error });
             } else {
               const label = KEYBIND_ACTION_MAP[actionId].label;
-              setFeedback({
-                ok: true,
-                text: nextAcc
-                  ? `ตั้งคีย์ลัด “${label}” เป็น ${formatAcceleratorForDisplay(nextAcc)} แล้ว`
-                  : `ปิดคีย์ลัด “${label}” แล้ว`,
-              });
+              const baseText = nextAcc
+                ? `ตั้งคีย์ลัด “${label}” เป็น ${formatAcceleratorForDisplay(nextAcc)} แล้ว`
+                : `ปิดคีย์ลัด “${label}” แล้ว`;
+              setFeedback(
+                checked.warning
+                  ? { kind: "warning", text: `${baseText} — ${checked.warning}` }
+                  : { kind: "success", text: baseText }
+              );
             }
           } else {
-            setFeedback({ ok: false, text: res.error || "บันทึกคีย์ลัดไม่สำเร็จ" });
+            setFeedback({ kind: "error", text: res.error || "บันทึกคีย์ลัดไม่สำเร็จ" });
           }
         } catch (err) {
           if (!isMountedRef.current) return;
           setFeedback({
-            ok: false,
+            kind: "error",
             text: err instanceof Error ? err.message : "บันทึกคีย์ลัดไม่สำเร็จ",
           });
         } finally {
@@ -163,17 +170,19 @@ export default function KeybindSettings({
       const updated = saveKeybinds({ [actionId]: nextAcc });
       setKeybinds(updated);
       const label = KEYBIND_ACTION_MAP[actionId].label;
-      setFeedback({
-        ok: true,
-        text: nextAcc
-          ? `ตั้งคีย์ลัด “${label}” เป็น ${formatAcceleratorForDisplay(nextAcc)} แล้ว`
-          : `ปิดคีย์ลัด “${label}” แล้ว`,
-      });
+      const baseText = nextAcc
+        ? `ตั้งคีย์ลัด “${label}” เป็น ${formatAcceleratorForDisplay(nextAcc)} แล้ว`
+        : `ปิดคีย์ลัด “${label}” แล้ว`;
+      setFeedback(
+        checked.warning
+          ? { kind: "warning", text: `${baseText} — ${checked.warning}` }
+          : { kind: "success", text: baseText }
+      );
     },
     [desktop, onDesktopStatusChange, stopRecording]
   );
 
-  // Capture-phase keyboard listener while recording (Minecraft Controls style)
+  // Capture-phase keyboard + gaming mouse listener while recording (Minecraft Controls style)
   useEffect(() => {
     if (!recordingId) return;
 
@@ -203,19 +212,77 @@ export default function KeybindSettings({
       setLivePreview(formatHeldModifiers(e));
     };
 
+    const onMouseDown = (e: MouseEvent) => {
+      // Extra gaming mouse buttons (Middle = 1, Back/X1 = 3, Forward/X2 = 4) bind immediately!
+      const mouseAcc = mouseEventToAccelerator(e);
+      if (mouseAcc) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof e.stopImmediatePropagation === "function") {
+          e.stopImmediatePropagation();
+        }
+        suppressAuxUntilRef.current = Date.now() + 250;
+        void commitKeybind(recordingId, mouseAcc);
+        return;
+      }
+      // Right click cancels recording safely without opening context menu
+      if (e.button === 2) {
+        e.preventDefault();
+        stopRecording();
+      }
+    };
+
+    const onSuppressExtraMouse = (e: MouseEvent) => {
+      if (e.button === 1 || e.button === 3 || e.button === 4) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+
     const onWindowBlur = () => {
       stopRecording();
     };
 
+    const offNativeMouse = window.electronAPI?.onMouseButtonRecorded?.((mouseToken) => {
+      if (!recordingIdRef.current) return;
+      suppressAuxUntilRef.current = Date.now() + 250;
+      void commitKeybind(recordingIdRef.current, mouseToken);
+    });
+
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("pointerdown", onMouseDown, true);
+    window.addEventListener("mousedown", onMouseDown, true);
+    window.addEventListener("mouseup", onSuppressExtraMouse, true);
+    window.addEventListener("auxclick", onSuppressExtraMouse, true);
     window.addEventListener("blur", onWindowBlur);
     return () => {
+      offNativeMouse?.();
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("pointerdown", onMouseDown, true);
+      window.removeEventListener("mousedown", onMouseDown, true);
+      window.removeEventListener("mouseup", onSuppressExtraMouse, true);
+      window.removeEventListener("auxclick", onSuppressExtraMouse, true);
       window.removeEventListener("blur", onWindowBlur);
     };
   }, [recordingId, commitKeybind, stopRecording]);
+
+  // Brief post-capture guard so releasing Mouse4/Mouse5 after binding doesn't trigger browser Back/Forward
+  useEffect(() => {
+    const guardPostCapture = (e: MouseEvent) => {
+      if (Date.now() < suppressAuxUntilRef.current && (e.button === 1 || e.button === 3 || e.button === 4)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    window.addEventListener("mouseup", guardPostCapture, true);
+    window.addEventListener("auxclick", guardPostCapture, true);
+    return () => {
+      window.removeEventListener("mouseup", guardPostCapture, true);
+      window.removeEventListener("auxclick", guardPostCapture, true);
+    };
+  }, []);
 
   async function handleResetAll() {
     stopRecording();
@@ -237,10 +304,10 @@ export default function KeybindSettings({
       if (!isMountedRef.current) return;
       const reset = resetAllKeybinds();
       setKeybinds(reset);
-      setFeedback({ ok: true, text: "รีเซ็ตคีย์ลัดทั้งหมดกลับเป็นค่าเริ่มต้นแล้ว" });
+      setFeedback({ kind: "success", text: "รีเซ็ตคีย์ลัดทั้งหมดกลับเป็นค่าเริ่มต้นแล้ว" });
     } catch {
       if (isMountedRef.current) {
-        setFeedback({ ok: false, text: "ไม่สามารถรีเซ็ตคีย์ลัดทั้งหมดได้" });
+        setFeedback({ kind: "error", text: "ไม่สามารถรีเซ็ตคีย์ลัดทั้งหมดได้" });
       }
     } finally {
       if (isMountedRef.current) setBusyActionId(null);
@@ -308,7 +375,7 @@ export default function KeybindSettings({
             ตั้งค่าคีย์ลัด (Keybinds)
           </p>
           <p className="text-xs text-ink-soft dark:text-ink-dark/55 mt-0.5 leading-relaxed">
-            คลิกที่ปุ่มคีย์ลัดแล้วกดปุ่มใหม่บนคีย์บอร์ดได้ทันที (รองรับแป้นภาษาไทย/ญี่ปุ่น · กด{" "}
+            คลิกที่ปุ่มคีย์ลัดแล้วกดปุ่มคีย์บอร์ดหรือ<strong>ปุ่มเมาส์เกมมิ่ง (Mouse 3 / 4 / 5)</strong> ได้อิสระ (รองรับแป้นไทย/ญี่ปุ่น · กด{" "}
             <kbd className="px-1 py-0.5 rounded border border-line dark:border-line-dark font-mono text-[10px]">
               Esc
             </kbd>{" "}
@@ -327,16 +394,39 @@ export default function KeybindSettings({
         </button>
       </div>
 
+      {/* Recording Quick-Pick Bar for Gaming Mouse Buttons */}
+      {recordingId && (
+        <div className="kotoba-reveal flex flex-wrap items-center justify-between gap-2 rounded-md border border-ai-300 dark:border-ai-500 bg-ai-50/60 dark:bg-ai-700/20 px-3 py-2 text-xs">
+          <span className="text-ai-800 dark:text-ai-100 font-medium">
+            กำลังรอรับปุ่มสำหรับ “{KEYBIND_ACTION_MAP[recordingId].label}” — กดปุ่มคีย์บอร์ด/เมาส์ หรือเลือกด่วน:
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(["Mouse4", "Mouse5", "Mouse3"] as const).map((btn) => (
+              <button
+                key={btn}
+                type="button"
+                onClick={() => void commitKeybind(recordingId, btn)}
+                className="kotoba-btn focus-ring rounded border border-ai-400 dark:border-ai-500 bg-paper dark:bg-paper-dark px-2 py-0.5 text-[11px] font-mono text-ai-700 dark:text-ai-200 hover:bg-ai-600 hover:text-white"
+              >
+                {formatAcceleratorForDisplay(btn)}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Feedback Banner */}
       {feedback && (
         <div
           className={`kotoba-reveal flex items-start gap-2 rounded-md border px-3 py-2 text-xs ${
-            feedback.ok
+            feedback.kind === "success"
               ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-              : "border-vermilion/35 bg-vermilion/10 text-vermilion"
+              : feedback.kind === "warning"
+                ? "border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200"
+                : "border-vermilion/35 bg-vermilion/10 text-vermilion"
           }`}
         >
-          {!feedback.ok && <AlertTriangle size={14} className="shrink-0 mt-0.5" />}
+          {feedback.kind !== "success" && <AlertTriangle size={14} className="shrink-0 mt-0.5" />}
           <span className="flex-1 leading-relaxed">{feedback.text}</span>
           <button
             type="button"

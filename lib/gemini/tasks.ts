@@ -8,8 +8,10 @@ import {
 import type { SourceLanguage, TranslationResult } from "../types";
 import {
   ModelTranslationOutputSchema,
+  OcrProofreadOutputSchema,
   VocabularyResultSchema,
   type ModelTranslationOutput,
+  type OcrProofreadOutput,
   type SourceLanguageChoiceType,
 } from "../schemas";
 import {
@@ -593,5 +595,141 @@ export async function extractTextFromImage(
       return extractGeneratedTextOrThrow(result).trim();
     },
   });
+}
+
+// -------------------------------------------------------------
+// Phase 4: Text-Only OCR Proofreading (Low-Token AI Fix)
+// -------------------------------------------------------------
+
+const OCR_PROOFREAD_SYSTEM_INSTRUCTION = `Precision OCR proofreader for Japanese and English text.
+Rules:
+1. Fix ONLY obvious OCR character misreads (e.g., 食へました->食べました, 犬気->天気, コ一ヒー->コーヒー, プ口グラム->プログラム) and DELETE unrelated stray foreign-script characters or UI border noise (e.g., こんにちはจิ->こんにちは, はいจิ->はい, ありがとう▼->ありがとう).
+2. NEVER transliterate or convert stray Thai/foreign-script characters into Japanese Katakana or Hiragana (e.g., NEVER turn はいจิ into はいジ — always DELETE จิ completely).
+3. NEVER translate, paraphrase, summarize, or add new content.
+4. Preserve the original language and line breaks.
+5. If no fix is needed, return the text unchanged and set changesSummary to null.
+6. If changed, set changesSummary to a very short Thai summary (<= 80 chars).`;
+
+const ocrProofreadResponseSchema: Schema = {
+  type: Type.OBJECT,
+  properties: {
+    cleanedText: { type: Type.STRING },
+    changesSummary: {
+      type: Type.STRING,
+      nullable: true,
+      description: "Very short Thai summary of OCR fixes made, or null if unchanged.",
+    },
+  },
+  required: ["cleanedText"],
+};
+
+const OCR_PROOFREAD_SCHEMA_OVERHEAD_TOKENS = estimateTextTokens(
+  JSON.stringify(ocrProofreadResponseSchema)
+);
+
+export async function proofreadOcrText(
+  text: string,
+  optionsOrTimeout: number | GeminiRequestOptions = DEFAULT_TIMEOUT_MS
+): Promise<OcrProofreadOutput> {
+  const { timeoutMs, queueWaitMs, maxRateWaitMs, modelName, signal } =
+    resolveRequestOptions(optionsOrTimeout);
+  const effectiveModel = modelName || GEMINI_MODEL;
+  const normalizedText = normalizeServerText(text);
+  const prompt = `Proofread and clean this OCR text without translating:\n"""\n${normalizedText}\n"""`;
+
+  const cacheKey = createDeterministicKey([
+    "ocr-proofread-v1",
+    effectiveModel,
+    normalizedText,
+  ]);
+  const tokenEstimate = estimateTaskTokenBudget({
+    task: "ocr",
+    systemInstruction: OCR_PROOFREAD_SYSTEM_INSTRUCTION,
+    promptText: prompt,
+    schemaOverheadTokens: OCR_PROOFREAD_SCHEMA_OVERHEAD_TOKENS,
+  });
+
+  const rawJson = await executeSmartGeminiTask<string>({
+    task: "ocr",
+    cacheKey,
+    cache: getRuntimeState().ocrCache,
+    shouldCache: (val) => typeof val === "string" && val.length > 0,
+    callerSignal: signal,
+    queueWaitMs,
+    maxRateWaitMs,
+    modelName: effectiveModel,
+    tokenEstimate,
+    execute: async (sharedSignal, reservation) => {
+      const thinkingConfig = resolveOcrThinkingConfig(effectiveModel);
+      const model = getGeminiModel({
+        modelName: effectiveModel,
+        systemInstruction: OCR_PROOFREAD_SYSTEM_INSTRUCTION,
+        generationConfig: {
+          responseMimeType: "application/json",
+          responseSchema: ocrProofreadResponseSchema,
+          temperature: 0,
+          maxOutputTokens: 1024,
+          ...(thinkingConfig ? { thinkingConfig } : {}),
+        },
+      });
+
+      reservation.markDispatched();
+      let result: GenerateContentResponse;
+      try {
+        result = await withTimeout(
+          (attemptSignal) => model.generateContent(prompt, { signal: attemptSignal }),
+          timeoutMs,
+          "ระบบตรวจแก้ข้อความ OCR Gemini",
+          sharedSignal
+        );
+      } catch (err) {
+        if (thinkingConfig && isUnsupportedThinkingConfigError(err)) {
+          modelsWithoutThinkingConfig.add(effectiveModel.trim().toLowerCase());
+          result = await withTimeout(
+            (attemptSignal) =>
+              model.generateContent(prompt, {
+                signal: attemptSignal,
+                configOverride: { thinkingConfig: undefined },
+              }),
+            timeoutMs,
+            "ระบบตรวจแก้ข้อความ OCR Gemini",
+            sharedSignal
+          );
+        } else {
+          throw err;
+        }
+      }
+
+      recordUsageMetadata(result.usageMetadata);
+      reservation.reconcileActual(result.usageMetadata);
+      const raw = extractGeneratedTextOrThrow(result);
+
+      let parsedJson: unknown;
+      try {
+        parsedJson = JSON.parse(raw);
+      } catch {
+        throw new GeminiTranslationError(
+          "ระบบไม่สามารถแปลงผลลัพธ์การตรวจแก้ข้อความได้ กรุณาลองใหม่อีกครั้ง"
+        );
+      }
+
+      const validated = OcrProofreadOutputSchema.safeParse(parsedJson);
+      if (!validated.success) {
+        throw new GeminiTranslationError(
+          "ผลลัพธ์การตรวจแก้ข้อความไม่สมบูรณ์ กรุณาลองใหม่อีกครั้ง"
+        );
+      }
+      return JSON.stringify({
+        cleanedText: validated.data.cleanedText.trim() || normalizedText,
+        changesSummary: validated.data.changesSummary?.trim() || null,
+      });
+    },
+  });
+
+  const cachedParsed = JSON.parse(rawJson) as OcrProofreadOutput;
+  return {
+    cleanedText: cachedParsed.cleanedText?.trim() || normalizedText,
+    changesSummary: cachedParsed.changesSummary?.trim() || null,
+  };
 }
 

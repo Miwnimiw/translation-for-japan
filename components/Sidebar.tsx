@@ -8,6 +8,7 @@ import {
   ScanText,
   BookMarked,
   Layers,
+  MonitorPlay,
 } from "lucide-react";
 import KotobaBrand from "@/components/KotobaBrand";
 
@@ -17,6 +18,12 @@ const NAV_ITEMS = [
   { href: "/ocr", label: "Text Extractor", icon: ScanText, iconClass: "kotoba-icon-scan" },
   { href: "/saved", label: "Saved Text", icon: BookMarked, iconClass: "kotoba-icon-bookmark" },
   { href: "/flashcards", label: "Flashcards", icon: Layers, iconClass: "kotoba-icon-layers" },
+  {
+    href: "/screen-translator",
+    label: "ScreenTranslator",
+    icon: MonitorPlay,
+    iconClass: "kotoba-icon-scan",
+  },
 ] as const;
 
 export default function Sidebar() {

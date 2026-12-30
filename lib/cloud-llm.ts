@@ -4,9 +4,11 @@ import {
   type NonGeminiCloudProviderId,
 } from "./cloud-ai-settings";
 import {
+  buildOcrProofreadPromptMessages,
   buildTranslationPromptMessages,
   buildVocabularyPromptMessages,
   isPlainObject,
+  parseOcrProofreadModelJson,
   parseTranslationModelJson,
   parseVocabularyModelJson,
   tryExtractJsonObject,
@@ -14,6 +16,7 @@ import {
 } from "./llm-response-parser";
 import type {
   ModelTranslationOutput,
+  OcrProofreadOutput,
   SourceLanguageChoiceType,
   TargetLanguageType,
   VocabularyResultType,
@@ -820,6 +823,45 @@ export async function translateVocabularyCloud(
   }
 
   const parsed = parseVocabularyModelJson(rawJson, sourceLanguage, trimmedText);
+  if (!parsed.ok) {
+    throw new CloudLlmError("CLOUD_AI_INVALID_JSON", parsed.error);
+  }
+  return parsed.data;
+}
+
+/**
+ * Proofreads OCR text (fixing misreads and stripping unrelated stray artifacts without translating)
+ * using the configured Cloud AI provider.
+ */
+export async function proofreadOcrTextCloud(
+  text: string,
+  config: CloudAiRequestConfig,
+  options?: CloudLlmRequestOptions
+): Promise<OcrProofreadOutput> {
+  const trimmedText = typeof text === "string" ? text.trim() : "";
+  if (!trimmedText) {
+    throw new CloudLlmError("CLOUD_AI_INVALID_JSON");
+  }
+
+  const prompt = buildOcrProofreadPromptMessages(trimmedText);
+  const rawAssistantText = await requestCloudCompletion(
+    config,
+    [
+      { role: "system", content: prompt.system },
+      { role: "user", content: prompt.user },
+    ],
+    {
+      ...options,
+      maxTokens: 1024,
+    }
+  );
+
+  const rawJson = tryExtractJsonObject(rawAssistantText);
+  if (!rawJson) {
+    throw new CloudLlmError("CLOUD_AI_INVALID_JSON");
+  }
+
+  const parsed = parseOcrProofreadModelJson(rawJson, trimmedText);
   if (!parsed.ok) {
     throw new CloudLlmError("CLOUD_AI_INVALID_JSON", parsed.error);
   }

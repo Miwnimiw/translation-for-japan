@@ -1,14 +1,10 @@
 import type { Metadata } from "next";
 import { Inter, Noto_Sans_JP, Noto_Serif_JP } from "next/font/google";
 import "./globals.css";
-import Sidebar from "@/components/Sidebar";
-import ElectronNavigator from "@/components/ElectronNavigator";
+import AppShell from "@/components/AppShell";
 import GlobalKeybindHandler from "@/components/GlobalKeybindHandler";
-import SettingsPopover from "@/components/SettingsPopover";
 import { MotionProvider } from "@/components/MotionProvider";
 import { PersonalizationProvider } from "@/components/PersonalizationProvider";
-import GlobalWallpaperLayer from "@/components/GlobalWallpaperLayer";
-import PageTransition from "@/components/PageTransition";
 
 const inter = Inter({ subsets: ["latin"], variable: "--font-inter" });
 const notoSansJP = Noto_Sans_JP({
@@ -88,16 +84,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body className={`${inter.variable} ${notoSansJP.variable} ${notoSerifJP.variable} font-sans antialiased`}>
         <MotionProvider>
           <PersonalizationProvider>
-            <GlobalWallpaperLayer />
-            <div className="relative z-10 flex min-h-screen">
-              <Sidebar />
-              <ElectronNavigator />
-              <GlobalKeybindHandler />
-              <SettingsPopover />
-              <main className="flex-1 min-w-0 md:ml-64 pb-20 md:pb-0">
-                <PageTransition>{children}</PageTransition>
-              </main>
-            </div>
+            <GlobalKeybindHandler />
+            <AppShell>{children}</AppShell>
           </PersonalizationProvider>
         </MotionProvider>
       </body>

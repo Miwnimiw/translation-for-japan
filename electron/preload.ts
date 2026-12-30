@@ -80,6 +80,93 @@ interface SystemHardwareInfo {
   platform: string;
 }
 
+interface ScreenOverlayState {
+  open: boolean;
+  clickThrough: boolean;
+  clipboardWatch: boolean;
+}
+
+interface PinnedOcrRegion {
+  id: string;
+  label: string;
+  bounds: { x: number; y: number; width: number; height: number };
+  enabled: boolean;
+}
+
+interface ScreenOcrWatchConfig {
+  ocrMode: "windows" | "auto" | "gemini" | "local-ocr";
+  language: "Japanese" | "English";
+  intervalMs: number;
+  stabilityMs: number;
+  enhanceContrast: boolean;
+  localOcrUrl: string;
+}
+
+interface ScreenOcrLatestSnapshot {
+  base64: string;
+  width: number;
+  height: number;
+  capturedAt: number;
+}
+
+interface ScreenOcrWatchState extends ScreenOcrWatchConfig {
+  running: boolean;
+  framesVisible: boolean;
+  status: "idle" | "watching" | "settling" | "ocr" | "error";
+  regions: PinnedOcrRegion[];
+  lastOcrMs: number | null;
+  lastEngine: "windows" | "gemini" | "local-ocr" | null;
+  lastTextPreview: string | null;
+  hasLatestSnapshot: boolean;
+  error: string | null;
+}
+
+interface ScreenOcrWatchTextEvent {
+  text: string;
+  engine: "windows" | "gemini" | "local-ocr";
+  ocrMs: number;
+  regionCount: number;
+  forced: boolean;
+}
+
+interface ActiveGameWindowInfo {
+  processName: string;
+  displayName: string;
+  windowTitle: string;
+  detectedAt: number;
+}
+
+interface HookThreadInfo {
+  id: string;
+  name: string;
+  lastText: string;
+  messageCount: number;
+  lastSeenAt: number;
+}
+
+interface HookBridgeConfig {
+  serverPort: number;
+  clientUrl: string;
+  debounceMs: number;
+  selectedThreadIds: string[];
+}
+
+interface HookBridgeState extends HookBridgeConfig {
+  serverRunning: boolean;
+  serverClientsCount: number;
+  clientStatus: "disconnected" | "connecting" | "connected" | "error";
+  threads: HookThreadInfo[];
+  lastError: string | null;
+}
+
+interface HookBridgeTextEvent {
+  threadId: string;
+  threadName: string;
+  text: string;
+  processName?: string;
+  source: "ws-server" | "http-hook" | "ws-client";
+}
+
 // ─── Expose safe API to renderer (Next.js pages) ──────────────────────────────
 // The Gemini API key is write-only from the renderer's point of view: it can be
 // saved or cleared, but is never returned to the page.
@@ -99,6 +186,14 @@ contextBridge.exposeInMainWorld("electronAPI", {
   /** Pause/resume OS global shortcuts while recording a new custom keybind */
   setShortcutRecording: (paused: boolean): Promise<boolean> =>
     ipcRenderer.invoke("set-shortcut-recording", paused),
+
+  /** Native Windows app-command bridge for Mouse4/Mouse5 while recording a keybind */
+  onMouseButtonRecorded: (cb: (button: "Mouse3" | "Mouse4" | "Mouse5") => void) => {
+    const handler = (_: Electron.IpcRendererEvent, button: "Mouse3" | "Mouse4" | "Mouse5") =>
+      cb(button);
+    ipcRenderer.on("mouse-button-recorded", handler);
+    return () => ipcRenderer.removeListener("mouse-button-recorded", handler);
+  },
 
   /** Update and register a global desktop keybind immediately */
   updateGlobalKeybind: (
@@ -219,6 +314,165 @@ contextBridge.exposeInMainWorld("electronAPI", {
   /** Open the user data folder in Explorer. */
   openUserDataFolder: (): Promise<void> =>
     ipcRenderer.invoke("open-user-data-folder"),
+
+  // ── ScreenTranslator Floating Overlay & Clipboard Monitor ─────────────────
+  openScreenOverlay: (): Promise<ScreenOverlayState | null> =>
+    ipcRenderer.invoke("screen-overlay-open"),
+
+  closeScreenOverlay: (): Promise<ScreenOverlayState | null> =>
+    ipcRenderer.invoke("screen-overlay-close"),
+
+  toggleScreenOverlay: (): Promise<ScreenOverlayState | null> =>
+    ipcRenderer.invoke("screen-overlay-toggle"),
+
+  getScreenOverlayState: (): Promise<ScreenOverlayState | null> =>
+    ipcRenderer.invoke("screen-overlay-get-state"),
+
+  setScreenOverlayClickThrough: (locked: boolean): Promise<ScreenOverlayState | null> =>
+    ipcRenderer.invoke("screen-overlay-set-click-through", locked),
+
+  setScreenOverlayClipboardWatch: (enabled: boolean): Promise<ScreenOverlayState | null> =>
+    ipcRenderer.invoke("screen-overlay-set-clipboard-watch", enabled),
+
+  resetScreenOverlayBounds: (): Promise<ScreenOverlayState | null> =>
+    ipcRenderer.invoke("screen-overlay-reset-bounds"),
+
+  focusScreenTranslatorDashboard: (): Promise<void> =>
+    ipcRenderer.invoke("focus-screen-translator"),
+
+  onScreenOverlayStateChanged: (
+    callback: (state: ScreenOverlayState) => void
+  ): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: ScreenOverlayState) =>
+      callback(state);
+    ipcRenderer.on("screen-overlay-state-changed", handler);
+    return () => ipcRenderer.removeListener("screen-overlay-state-changed", handler);
+  },
+
+  onScreenOverlayClipboardText: (callback: (text: string) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, text: string) => callback(text);
+    ipcRenderer.on("screen-overlay-clipboard-text", handler);
+    return () => ipcRenderer.removeListener("screen-overlay-clipboard-text", handler);
+  },
+
+  // ── ScreenTranslator Phase 2: Pinned OCR Auto-Watch ───────────────────────
+  getScreenOcrWatchState: (): Promise<ScreenOcrWatchState | null> =>
+    ipcRenderer.invoke("screen-ocr-watch-get-state"),
+
+  startScreenOcrWatch: (): Promise<ScreenOcrWatchState | null> =>
+    ipcRenderer.invoke("screen-ocr-watch-start"),
+
+  stopScreenOcrWatch: (): Promise<ScreenOcrWatchState | null> =>
+    ipcRenderer.invoke("screen-ocr-watch-stop"),
+
+  toggleScreenOcrWatch: (): Promise<ScreenOcrWatchState | null> =>
+    ipcRenderer.invoke("screen-ocr-watch-toggle"),
+
+  scanScreenOcrNow: (): Promise<ScreenOcrWatchState | null> =>
+    ipcRenderer.invoke("screen-ocr-watch-scan-now"),
+
+  addScreenOcrRegion: (label?: string): Promise<ScreenOcrWatchState | null> =>
+    ipcRenderer.invoke("screen-ocr-watch-add-region", label),
+
+  replaceScreenOcrRegion: (label?: string): Promise<ScreenOcrWatchState | null> =>
+    ipcRenderer.invoke("screen-ocr-watch-replace-region", label),
+
+  removeScreenOcrRegion: (id: string): Promise<ScreenOcrWatchState | null> =>
+    ipcRenderer.invoke("screen-ocr-watch-remove-region", id),
+
+  toggleScreenOcrRegion: (id: string, enabled: boolean): Promise<ScreenOcrWatchState | null> =>
+    ipcRenderer.invoke("screen-ocr-watch-toggle-region", id, enabled),
+
+  setScreenOcrFramesVisible: (visible: boolean): Promise<ScreenOcrWatchState | null> =>
+    ipcRenderer.invoke("screen-ocr-watch-set-frames-visible", visible),
+
+  updateScreenOcrWatchConfig: (
+    patch: Partial<ScreenOcrWatchConfig>
+  ): Promise<ScreenOcrWatchState | null> =>
+    ipcRenderer.invoke("screen-ocr-watch-update-config", patch),
+
+  setScreenOcrRegions: (
+    regions: PinnedOcrRegion[]
+  ): Promise<ScreenOcrWatchState | null> =>
+    ipcRenderer.invoke("screen-ocr-watch-set-regions", regions),
+
+  getLatestScreenOcrSnapshot: (): Promise<ScreenOcrLatestSnapshot | null> =>
+    ipcRenderer.invoke("screen-ocr-watch-get-latest-snapshot"),
+
+  // ── ScreenTranslator Phase 3: Active Game Window (.exe) Tracker ───────────
+  setActiveGameWindowTracking: (enabled: boolean): Promise<boolean> =>
+    ipcRenderer.invoke("screen-active-window-set-enabled", enabled),
+
+  getLastActiveGameWindow: (): Promise<ActiveGameWindowInfo | null> =>
+    ipcRenderer.invoke("screen-active-window-get-last"),
+
+  onActiveGameWindowChanged: (
+    callback: (info: ActiveGameWindowInfo) => void
+  ): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, info: ActiveGameWindowInfo) =>
+      callback(info);
+    ipcRenderer.on("screen-active-window-changed", handler);
+    return () => ipcRenderer.removeListener("screen-active-window-changed", handler);
+  },
+
+  // ── ScreenTranslator Phase 5: Game Text Hook Bridge ───────────────────────
+  getScreenHookState: (): Promise<HookBridgeState | null> =>
+    ipcRenderer.invoke("screen-hook-get-state"),
+
+  startScreenHookServer: (port?: number): Promise<HookBridgeState | null> =>
+    ipcRenderer.invoke("screen-hook-start-server", port),
+
+  stopScreenHookServer: (): Promise<HookBridgeState | null> =>
+    ipcRenderer.invoke("screen-hook-stop-server"),
+
+  connectScreenHookClient: (wsUrl?: string): Promise<HookBridgeState | null> =>
+    ipcRenderer.invoke("screen-hook-connect-client", wsUrl),
+
+  disconnectScreenHookClient: (): Promise<HookBridgeState | null> =>
+    ipcRenderer.invoke("screen-hook-disconnect-client"),
+
+  selectScreenHookThreads: (threadIds: string[]): Promise<HookBridgeState | null> =>
+    ipcRenderer.invoke("screen-hook-select-threads", threadIds),
+
+  clearScreenHookThreads: (): Promise<HookBridgeState | null> =>
+    ipcRenderer.invoke("screen-hook-clear-threads"),
+
+  updateScreenHookConfig: (patch: Partial<HookBridgeConfig>): Promise<HookBridgeState | null> =>
+    ipcRenderer.invoke("screen-hook-update-config", patch),
+
+  injectScreenHookTestText: (text: string): Promise<HookBridgeState | null> =>
+    ipcRenderer.invoke("screen-hook-inject-test", text),
+
+  onScreenHookStateChanged: (callback: (state: HookBridgeState) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: HookBridgeState) => callback(state);
+    ipcRenderer.on("screen-hook-state-changed", handler);
+    return () => ipcRenderer.removeListener("screen-hook-state-changed", handler);
+  },
+
+  onScreenHookText: (callback: (event: HookBridgeTextEvent) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: HookBridgeTextEvent) =>
+      callback(payload);
+    ipcRenderer.on("screen-hook-text", handler);
+    return () => ipcRenderer.removeListener("screen-hook-text", handler);
+  },
+
+  onScreenOcrWatchStateChanged: (
+    callback: (state: ScreenOcrWatchState) => void
+  ): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: ScreenOcrWatchState) =>
+      callback(state);
+    ipcRenderer.on("screen-ocr-watch-state-changed", handler);
+    return () => ipcRenderer.removeListener("screen-ocr-watch-state-changed", handler);
+  },
+
+  onScreenOcrWatchText: (
+    callback: (event: ScreenOcrWatchTextEvent) => void
+  ): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: ScreenOcrWatchTextEvent) =>
+      callback(payload);
+    ipcRenderer.on("screen-ocr-watch-text", handler);
+    return () => ipcRenderer.removeListener("screen-ocr-watch-text", handler);
+  },
 
   /** Check if running inside Electron */
   isElectron: true as const,

@@ -9,7 +9,9 @@ import {
   Info,
   Lightbulb,
   ShieldAlert,
+  Sparkles,
 } from "lucide-react";
+import { dispatchOpenOnboarding } from "@/lib/onboarding";
 import {
   SETTINGS_CATEGORY_MAP,
   type SettingsCategoryId,
@@ -220,9 +222,19 @@ export default function UserGuideView({
             );
           })}
         </div>
-        <p className="text-[11px] text-ink-soft dark:text-ink-dark/55">
-          {activeTabMeta.description}
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-[11px] text-ink-soft dark:text-ink-dark/55">
+            {activeTabMeta.description}
+          </p>
+          <button
+            type="button"
+            onClick={() => dispatchOpenOnboarding("tutorial")}
+            className="kotoba-btn focus-ring inline-flex items-center gap-1 rounded-md border border-ai-300 dark:border-ai-600 px-2.5 py-1 text-[11px] font-medium text-ai-700 dark:text-ai-200 hover:bg-ai-50 dark:hover:bg-ai-700/20 shrink-0"
+          >
+            <Sparkles size={12} />
+            เปิด Tutorial แนะนำใช้งานอีกครั้ง
+          </button>
+        </div>
       </div>
 
       {/* Tab 1: Quick Start */}

@@ -270,7 +270,89 @@ const DISPLAY_KEY_LABELS: Record<string, string> = {
   nummult: "Num*",
   numdiv: "Num/",
   numdec: "Num.",
+  Mouse3: "Mouse 3 (กลาง)",
+  Mouse4: "Mouse 4 (ข้าง 1)",
+  Mouse5: "Mouse 5 (ข้าง 2)",
 };
+
+const COMPACT_KEY_LABELS: Record<string, string> = {
+  Mouse3: "Mouse3",
+  Mouse4: "Mouse4",
+  Mouse5: "Mouse5",
+};
+
+export const SUPPORTED_MOUSE_KEYS = new Set(["Mouse3", "Mouse4", "Mouse5"]);
+
+export interface MouseEventLike {
+  button?: number;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  altKey?: boolean;
+  shiftKey?: boolean;
+}
+
+export interface ParsedMouseAccelerator {
+  button: 3 | 4 | 5;
+  ctrl: boolean;
+  alt: boolean;
+  shift: boolean;
+}
+
+export function isMouseAccelerator(accelerator: string): boolean {
+  const normalized = normalizeAccelerator(accelerator);
+  if (!normalized) return false;
+  const parts = normalized.split("+");
+  return SUPPORTED_MOUSE_KEYS.has(parts[parts.length - 1]);
+}
+
+export function parseMouseAccelerator(accelerator: string): ParsedMouseAccelerator | null {
+  const normalized = normalizeAccelerator(accelerator);
+  if (!normalized) return null;
+  const parts = normalized.split("+");
+  const mainKey = parts[parts.length - 1];
+  let button: 3 | 4 | 5 | null = null;
+  if (mainKey === "Mouse3") button = 3;
+  else if (mainKey === "Mouse4") button = 4;
+  else if (mainKey === "Mouse5") button = 5;
+  if (!button) return null;
+
+  const mods = new Set(parts.slice(0, -1));
+  return {
+    button,
+    ctrl: mods.has("CommandOrControl"),
+    alt: mods.has("Alt"),
+    shift: mods.has("Shift"),
+  };
+}
+
+/**
+ * Converts a browser/Electron MouseEvent for extra gaming/middle buttons into a canonical accelerator:
+ * - button 1 (Middle click) -> Mouse3
+ * - button 3 (Side Back / X1) -> Mouse4
+ * - button 4 (Side Forward / X2) -> Mouse5
+ * Left click (0) and right click (2) always return `null` so normal clicking is never locked out.
+ */
+export function mouseEventToAccelerator(e: MouseEventLike): string | null {
+  let mainKey: string | null = null;
+  if (e.button === 1) mainKey = "Mouse3";
+  else if (e.button === 3) mainKey = "Mouse4";
+  else if (e.button === 4) mainKey = "Mouse5";
+  if (!mainKey) return null;
+
+  const parts: string[] = [];
+  if (e.ctrlKey || e.metaKey) parts.push("CommandOrControl");
+  if (e.altKey) parts.push("Alt");
+  if (e.shiftKey) parts.push("Shift");
+  parts.push(mainKey);
+  return parts.join("+");
+}
+
+export function matchesMouseEvent(e: MouseEventLike, accelerator: string): boolean {
+  const target = normalizeAccelerator(accelerator);
+  if (!target || !isMouseAccelerator(target)) return false;
+  const pressed = mouseEventToAccelerator(e);
+  return pressed !== null && pressed === target;
+}
 
 export interface KeyboardEventLike {
   code?: string;
@@ -359,7 +441,7 @@ export function formatHeldModifiers(e: KeyboardEventLike): string {
   if (e.ctrlKey || e.metaKey) mods.push("Ctrl");
   if (e.altKey) mods.push("Alt");
   if (e.shiftKey) mods.push("Shift");
-  return mods.length > 0 ? `${mods.join(" + ")} + ...` : "กดปุ่มที่ต้องการ...";
+  return mods.length > 0 ? `${mods.join(" + ")} + ...` : "กดปุ่มคีย์บอร์ด หรือปุ่มเมาส์...";
 }
 
 /**
@@ -409,6 +491,14 @@ export function normalizeAccelerator(raw: unknown): string {
       mainKey = "Space";
     } else if (lower === "enter" || lower === "return") {
       mainKey = "Return";
+    } else if (lower === "mouse3" || lower === "mousemiddle" || lower === "middleclick") {
+      mainKey = "Mouse3";
+    } else if (lower === "mouse4" || lower === "xbutton1" || lower === "mouseback") {
+      mainKey = "Mouse4";
+    } else if (lower === "mouse5" || lower === "xbutton2" || lower === "mouseforward") {
+      mainKey = "Mouse5";
+    } else if (lower === "mouse1" || lower === "mouse2") {
+      mainKey = lower === "mouse1" ? "Mouse1" : "Mouse2";
     } else {
       mainKey = part;
     }
@@ -432,6 +522,9 @@ export function formatAcceleratorForDisplay(accelerator: string, compact = false
   if (!normalized) return "ไม่ได้ตั้ง";
 
   const labels = normalized.split("+").map((token) => {
+    if (compact && Object.prototype.hasOwnProperty.call(COMPACT_KEY_LABELS, token)) {
+      return COMPACT_KEY_LABELS[token];
+    }
     if (Object.prototype.hasOwnProperty.call(DISPLAY_KEY_LABELS, token)) {
       return DISPLAY_KEY_LABELS[token];
     }
@@ -448,11 +541,15 @@ export interface KeybindValidationResult {
   ok: boolean;
   normalized: string;
   error?: string;
+  warning?: string;
 }
 
 /**
  * Validates whether an accelerator is safe and legal for a given action scope.
  * Empty string `""` is always valid (means unbound / disabled).
+ * Supports Minecraft-style freedom: gaming mouse extra buttons (Mouse3/Mouse4/Mouse5)
+ * and standalone keys are allowed on Global OCR shortcuts (with a non-blocking tip
+ * when binding a bare typing key like a single letter or Space).
  */
 export function validateKeybind(
   actionId: KeybindActionId,
@@ -487,22 +584,34 @@ export function validateKeybind(
   const parts = normalized.split("+");
   const mainKey = parts[parts.length - 1];
   const modifiers = parts.slice(0, -1);
+
+  if (mainKey === "Mouse1" || mainKey === "Mouse2") {
+    return {
+      ok: false,
+      normalized,
+      error: "ไม่อนุญาตให้ตั้งคลิกซ้ายหรือคลิกขวาเป็นคีย์ลัด (แนะนำใช้ปุ่มข้างเมาส์ Mouse 4 / Mouse 5 หรือคลิกกลาง Mouse 3)",
+    };
+  }
+
+  const isMouse = SUPPORTED_MOUSE_KEYS.has(mainKey);
+  if (isMouse) {
+    return { ok: true, normalized };
+  }
+
   const hasCtrlOrAlt =
     modifiers.includes("CommandOrControl") ||
     modifiers.includes("Alt") ||
     modifiers.includes("Super");
 
-  // Global OS shortcuts hijack keys across every Windows app & game:
-  // disallow bare printable keys or Shift-only printable keys so users cannot break typing.
-  if (action.scope === "global") {
-    if (!hasCtrlOrAlt && !STANDALONE_GLOBAL_KEYS.has(mainKey)) {
-      return {
-        ok: false,
-        normalized,
-        error:
-          "คีย์ลัดระดับระบบ (Global) ต้องกดร่วมกับ Ctrl หรือ Alt (เช่น Ctrl+Shift+E, Alt+Q) หรือใช้ปุ่มฟังก์ชัน F1–F12",
-      };
-    }
+  // Global OS shortcuts allow any single key freely (Minecraft-style),
+  // with a gentle non-blocking warning if the user picks a bare typing key.
+  if (action.scope === "global" && !hasCtrlOrAlt && !STANDALONE_GLOBAL_KEYS.has(mainKey)) {
+    return {
+      ok: true,
+      normalized,
+      warning:
+        "คำเตือน: คุณเลือกปุ่มพิมพ์เดี่ยวเป็นคีย์ลัดระดับระบบ (อาจดักปุ่มระหว่างพิมพ์ข้อความในแอปอื่นได้ — แนะนำใช้ปุ่มข้างเมาส์ Mouse 4/5, F1–F12 หรือกดร่วมกับ Ctrl/Alt)",
+    };
   }
 
   return { ok: true, normalized };

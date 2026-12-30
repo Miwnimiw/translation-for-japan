@@ -33,6 +33,11 @@ import {
 } from "./user-data";
 import { createCapturePerfRecorder } from "./perf";
 import {
+  WindowsMouseHookManager,
+  isMouseShortcut,
+  parseMouseShortcutSpec,
+} from "./mouse-hook";
+import {
   computeCropRect,
   selectDisplaySource,
   computeClampedDimensions,
@@ -58,6 +63,29 @@ import {
 import { createWindowsOcrWorkerManager } from "./win-ocr";
 import { detectBlankFromPixels } from "./image-hash";
 import { OcrCacheRoute, createPersistentOcrCache } from "./ocr-cache";
+import {
+  createScreenOverlayManager,
+  ScreenOverlayState,
+} from "./screen-overlay";
+import { createRoiCaptureWorker } from "./roi-capture";
+import {
+  createScreenOcrWatchManager,
+  PinnedOcrRegion,
+  ScreenOcrWatchConfig,
+  ScreenOcrWatchState,
+  ScreenOcrWatchTextEvent,
+  validateLocalOcrLoopbackUrl,
+} from "./screen-ocr-watch";
+import {
+  ActiveGameWindowInfo,
+  createActiveWindowTracker,
+} from "./active-window";
+import {
+  createHookBridgeManager,
+  HookBridgeConfig,
+  HookBridgeState,
+  HookBridgeTextEvent,
+} from "./hook-bridge";
 
 // ─── Environment & Isolated User Data Profile ────────────────────────────────
 // Modes:
@@ -707,6 +735,16 @@ function createMainWindow(): BrowserWindow {
     }
   });
 
+  // Capture gaming mouse Back/Forward buttons (Mouse4/Mouse5) natively via app-command
+  // while recording a new keybind (Chromium often swallows DOM mousedown for buttons 3 & 4).
+  win.on("app-command", (e, cmd) => {
+    if (shortcutRecordingPaused && (cmd === "browser-backward" || cmd === "browser-forward")) {
+      e.preventDefault();
+      const mouseToken = cmd === "browser-backward" ? "Mouse4" : "Mouse5";
+      win.webContents.send("mouse-button-recorded", mouseToken);
+    }
+  });
+
   win.on("closed", () => {
     if (shortcutRecordingPaused) {
       shortcutRecordingPaused = false;
@@ -787,7 +825,13 @@ function formatShortcutForTray(acc: string): string {
   if (!trimmed) return "";
   return trimmed
     .split("+")
-    .map((t) => (t === "CommandOrControl" ? "Ctrl" : t))
+    .map((t) => {
+      if (t === "CommandOrControl") return "Ctrl";
+      if (t === "Mouse3") return "Mouse 3";
+      if (t === "Mouse4") return "Mouse 4";
+      if (t === "Mouse5") return "Mouse 5";
+      return t;
+    })
     .join("+");
 }
 
@@ -808,6 +852,39 @@ function updateTrayMenu(): void {
         : "จับข้อความจากหน้าจอ",
       click: () => triggerScreenCapture(),
     },
+    {
+      label: screenOverlayManager.getState().open
+        ? "ปิด ScreenTranslator Overlay"
+        : "เปิด ScreenTranslator Overlay",
+      click: () => screenOverlayManager.toggle(),
+    },
+    {
+      label: screenOcrWatchManager.getState().running
+        ? "หยุด Auto-OCR หน้าจอ"
+        : "เริ่ม Auto-OCR หน้าจอ (0 Token)",
+      click: () => screenOcrWatchManager.toggle(),
+    },
+    ...(screenOcrWatchManager.getState().regions.length > 0
+      ? [
+          {
+            label: screenOcrWatchManager.getState().framesVisible
+              ? "ซ่อนกรอบ OCR"
+              : "แสดงกรอบ OCR",
+            click: () =>
+              screenOcrWatchManager.setFramesVisible(
+                !screenOcrWatchManager.getState().framesVisible
+              ),
+          },
+        ]
+      : []),
+    ...(screenOverlayManager.getState().open && screenOverlayManager.getState().clickThrough
+      ? [
+          {
+            label: "ปลดล็อก Overlay คลิกทะลุ",
+            click: () => screenOverlayManager.setClickThrough(false),
+          },
+        ]
+      : []),
     { type: "separator" },
     { label: "ออกจากโปรแกรม", click: () => quitApp() },
   ]);
@@ -830,11 +907,21 @@ function createTray(): void {
   tray.on("double-click", () => showMainWindow());
 }
 
-// ─── Global Shortcuts ─────────────────────────────────────────────────────────
+// ─── Global Shortcuts (Keyboard + Windows Gaming Mouse Hook) ──────────────────
 let registeredShortcut: string | null = null;
 let registeredToggleShortcut: string | null = null;
 
+const mouseHookManager = new WindowsMouseHookManager((action) => {
+  if (shortcutRecordingPaused) return;
+  if (action === "capture") {
+    triggerScreenCapture();
+  } else if (action === "toggle") {
+    toggleMainWindow();
+  }
+});
+
 function unregisterManagedShortcuts(): void {
+  mouseHookManager.stop();
   if (registeredShortcut) {
     try {
       globalShortcut.unregister(registeredShortcut);
@@ -862,8 +949,30 @@ function registerShortcut(): void {
   const settings = loadSettings();
   const captureAcc = settings.shortcut.trim();
   const toggleAcc = settings.toggleWindowShortcut.trim();
+  const captureMouse = parseMouseShortcutSpec(captureAcc);
+  const toggleMouse =
+    captureAcc && toggleAcc.toLowerCase() === captureAcc.toLowerCase()
+      ? null
+      : parseMouseShortcutSpec(toggleAcc);
+
+  let mouseHookActive = false;
+  if (captureMouse || toggleMouse) {
+    mouseHookActive = mouseHookManager.configure({
+      capture: captureMouse,
+      toggle: toggleMouse,
+    });
+  }
 
   if (!captureAcc) {
+    shortcutRegistered = false;
+  } else if (captureMouse) {
+    shortcutRegistered = mouseHookActive;
+    if (shortcutRegistered) {
+      registeredShortcut = null;
+    } else {
+      console.warn(`[Kotoba] Could not register mouse shortcut: ${captureAcc}`);
+    }
+  } else if (isMouseShortcut(captureAcc)) {
     shortcutRegistered = false;
   } else {
     try {
@@ -885,6 +994,11 @@ function registerShortcut(): void {
     toggleShortcutRegistered = false;
   } else if (captureAcc && toggleAcc.toLowerCase() === captureAcc.toLowerCase()) {
     toggleShortcutRegistered = false;
+  } else if (toggleMouse) {
+    toggleShortcutRegistered = mouseHookActive;
+    if (toggleShortcutRegistered) {
+      registeredToggleShortcut = null;
+    }
   } else {
     try {
       toggleShortcutRegistered = globalShortcut.register(toggleAcc, () => {
@@ -928,6 +1042,167 @@ function getWinOcrWorkerScriptPath(): string {
 const winOcrWorker = createWindowsOcrWorkerManager({
   scriptPath: getWinOcrWorkerScriptPath(),
   tempDir: app.getPath("temp"),
+});
+
+function broadcastToAppWindows(channel: string, payload: unknown): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(channel, payload);
+  }
+  const subWin = screenOverlayManager.getWindow();
+  if (subWin && !subWin.isDestroyed()) {
+    subWin.webContents.send(channel, payload);
+  }
+}
+
+const screenOverlayManager = createScreenOverlayManager({
+  userDataDir: USER_DATA,
+  preloadPath: path.join(__dirname, "preload.js"),
+  nextUrl: NEXT_URL,
+  isAppUrl: (url) => isAppUrl(url),
+  onStateChanged: (state: ScreenOverlayState) => {
+    broadcastToAppWindows("screen-overlay-state-changed", state);
+    updateTrayMenu();
+  },
+  onClipboardText: (text: string) => {
+    broadcastToAppWindows("screen-overlay-clipboard-text", text);
+  },
+  onOpenExternal: (url: string) => {
+    void shell.openExternal(url);
+  },
+});
+
+const roiCaptureWorker = createRoiCaptureWorker({
+  tempDir: app.getPath("temp"),
+});
+
+const screenOcrWatchManager = createScreenOcrWatchManager({
+  userDataDir: USER_DATA,
+  preloadPath: path.join(__dirname, "preload.js"),
+  nextUrl: NEXT_URL,
+  isAppUrl: (url) => isAppUrl(url),
+  roiCapture: roiCaptureWorker,
+  recognizePng: async (pngBuffer, width, height, watchCfg, signal) => {
+    const langTag = watchCfg.language === "English" ? "en-US" : "ja";
+
+    if (watchCfg.ocrMode === "local-ocr") {
+      const targetUrl = validateLocalOcrLoopbackUrl(watchCfg.localOcrUrl);
+      const localRes = await fetch(targetUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({
+          image_base64: pngBuffer.toString("base64"),
+          mime_type: "image/png",
+          language: watchCfg.language,
+        }),
+        redirect: "error",
+        signal,
+      });
+      if (!localRes.ok) {
+        throw new Error(`Local OCR Server ตอบกลับผิดพลาด (HTTP ${localRes.status})`);
+      }
+      const rawText = await localRes.text();
+      let extracted = rawText.trim();
+      try {
+        const parsed = JSON.parse(rawText) as Record<string, unknown>;
+        if (typeof parsed.text === "string") extracted = parsed.text.trim();
+        else if (typeof parsed.result === "string") extracted = parsed.result.trim();
+        else if (typeof parsed.data === "string") extracted = parsed.data.trim();
+      } catch {
+        /* plain text response */
+      }
+      return { text: extracted, engine: "local-ocr" };
+    }
+
+    if (watchCfg.ocrMode === "gemini") {
+      const res = await dispatchGeminiCrop(
+        {
+          buffer: pngBuffer,
+          mimeType: "image/png",
+          filename: "watch-roi.png",
+        },
+        signal
+      );
+      return { text: res.text || "", engine: "gemini" };
+    }
+
+    // Try Windows WinRT OCR (0 Token)
+    const vertical = watchCfg.ocrMode === "auto" && isTallNarrowCrop(width, height);
+    if (!vertical && winOcrWorker.isSupported()) {
+      try {
+        let cachedLangs = winOcrWorker.getCachedLanguages();
+        if (cachedLangs === null) {
+          const probed = await winOcrWorker.getLanguageStatus(true);
+          cachedLangs = probed.checked && !probed.error ? probed.availableLanguages : [];
+        }
+        const decision = decideOcrRoute({
+          platform: process.platform,
+          ocrEngine: watchCfg.ocrMode === "windows" ? "windows" : "auto",
+          defaultLanguage: watchCfg.language,
+          cropWidth: width,
+          cropHeight: height,
+          availableLanguages: cachedLangs,
+          workerAvailable: winOcrWorker.isSupported(),
+        });
+        if (decision.action === "run-windows") {
+          const winRes = await winOcrWorker.recognize(
+            pngBuffer,
+            "png",
+            decision.langTag || langTag,
+            signal
+          );
+          if (winRes.text && winRes.text.trim().length > 0) {
+            return { text: winRes.text.trim(), engine: "windows" };
+          }
+          if (watchCfg.ocrMode === "windows") {
+            return { text: "", engine: "windows" };
+          }
+        } else if (decision.action === "error") {
+          throw new Error(decision.message);
+        }
+      } catch (err) {
+        if (watchCfg.ocrMode === "windows" || signal.aborted) {
+          throw err;
+        }
+      }
+    }
+
+    if (watchCfg.ocrMode === "windows") {
+      throw new Error("Windows OCR ไม่พร้อมใช้งาน กรุณาตรวจสอบชุดภาษาใน Windows Settings");
+    }
+
+    const gemRes = await dispatchGeminiCrop(
+      {
+        buffer: pngBuffer,
+        mimeType: "image/png",
+        filename: "watch-roi.png",
+      },
+      signal
+    );
+    return { text: gemRes.text || "", engine: "gemini" };
+  },
+  onStateChanged: (state: ScreenOcrWatchState) => {
+    broadcastToAppWindows("screen-ocr-watch-state-changed", state);
+    updateTrayMenu();
+  },
+  onOcrText: (event: ScreenOcrWatchTextEvent) => {
+    broadcastToAppWindows("screen-ocr-watch-text", event);
+  },
+});
+
+const activeWindowTracker = createActiveWindowTracker({
+  pollMs: 1200,
+  onActiveWindowChanged: (info: ActiveGameWindowInfo) => {
+    broadcastToAppWindows("screen-active-window-changed", info);
+  },
+});
+
+const hookBridgeManager = createHookBridgeManager({
+  onStateChanged: (state: HookBridgeState) => {
+    broadcastToAppWindows("screen-hook-state-changed", state);
+  },
+  onHookText: (event: HookBridgeTextEvent) => {
+    broadcastToAppWindows("screen-hook-text", event);
+  },
 });
 
 async function dispatchGeminiCrop(
@@ -1809,8 +2084,188 @@ function setupIPC(): void {
 
   ipcMain.handle("copy-to-clipboard", (event, text: string) => {
     if (!fromApp(event) || typeof text !== "string") return false;
+    screenOverlayManager.markInternalClipboardWrite(text);
     clipboard.writeText(text);
     return true;
+  });
+
+  // ── ScreenTranslator Floating Overlay & Clipboard Auto-Monitor IPC ────────
+  ipcMain.handle("screen-overlay-open", (event) => {
+    if (!fromApp(event)) return null;
+    return screenOverlayManager.open();
+  });
+
+  ipcMain.handle("screen-overlay-close", (event) => {
+    if (!fromApp(event)) return null;
+    return screenOverlayManager.close();
+  });
+
+  ipcMain.handle("screen-overlay-toggle", (event) => {
+    if (!fromApp(event)) return null;
+    return screenOverlayManager.toggle();
+  });
+
+  ipcMain.handle("screen-overlay-get-state", (event) => {
+    if (!fromApp(event)) return null;
+    return screenOverlayManager.getState();
+  });
+
+  ipcMain.handle("screen-overlay-set-click-through", (event, locked: unknown) => {
+    if (!fromApp(event)) return null;
+    return screenOverlayManager.setClickThrough(Boolean(locked));
+  });
+
+  ipcMain.handle("screen-overlay-set-clipboard-watch", (event, enabled: unknown) => {
+    if (!fromApp(event)) return null;
+    return screenOverlayManager.setClipboardWatch(Boolean(enabled));
+  });
+
+  ipcMain.handle("screen-overlay-reset-bounds", (event) => {
+    if (!fromApp(event)) return null;
+    return screenOverlayManager.resetBounds();
+  });
+
+  ipcMain.handle("focus-screen-translator", (event) => {
+    if (!fromApp(event)) return;
+    showMainWindow();
+    mainWindow?.webContents.send("navigate-to", "/screen-translator");
+  });
+
+  // ── ScreenTranslator Phase 2: Pinned OCR Auto-Watch IPC ───────────────────
+  ipcMain.handle("screen-ocr-watch-get-state", (event) => {
+    if (!fromApp(event)) return null;
+    return screenOcrWatchManager.getState();
+  });
+
+  ipcMain.handle("screen-ocr-watch-start", (event) => {
+    if (!fromApp(event)) return null;
+    return screenOcrWatchManager.start();
+  });
+
+  ipcMain.handle("screen-ocr-watch-stop", (event) => {
+    if (!fromApp(event)) return null;
+    return screenOcrWatchManager.stop();
+  });
+
+  ipcMain.handle("screen-ocr-watch-toggle", (event) => {
+    if (!fromApp(event)) return null;
+    return screenOcrWatchManager.toggle();
+  });
+
+  ipcMain.handle("screen-ocr-watch-scan-now", async (event) => {
+    if (!fromApp(event)) return null;
+    return screenOcrWatchManager.scanNow();
+  });
+
+  ipcMain.handle("screen-ocr-watch-add-region", (event, label?: unknown) => {
+    if (!fromApp(event)) return null;
+    return screenOcrWatchManager.addRegion(typeof label === "string" ? label : undefined);
+  });
+
+  ipcMain.handle("screen-ocr-watch-replace-region", (event, label?: unknown) => {
+    if (!fromApp(event)) return null;
+    return screenOcrWatchManager.replaceRegion(typeof label === "string" ? label : undefined);
+  });
+
+  ipcMain.handle("screen-ocr-watch-remove-region", (event, id: unknown) => {
+    if (!fromApp(event) || typeof id !== "string") return null;
+    return screenOcrWatchManager.removeRegion(id);
+  });
+
+  ipcMain.handle("screen-ocr-watch-toggle-region", (event, id: unknown, enabled: unknown) => {
+    if (!fromApp(event) || typeof id !== "string") return null;
+    return screenOcrWatchManager.toggleRegionEnabled(id, Boolean(enabled));
+  });
+
+  ipcMain.handle("screen-ocr-watch-set-frames-visible", (event, visible: unknown) => {
+    if (!fromApp(event)) return null;
+    return screenOcrWatchManager.setFramesVisible(Boolean(visible));
+  });
+
+  ipcMain.handle("screen-ocr-watch-update-config", (event, patch: unknown) => {
+    if (!fromApp(event) || !patch || typeof patch !== "object") return null;
+    return screenOcrWatchManager.updateConfig(patch as Partial<ScreenOcrWatchConfig>);
+  });
+
+  ipcMain.handle("screen-ocr-watch-set-regions", (event, nextRegions: unknown) => {
+    if (!fromApp(event) || !Array.isArray(nextRegions)) return null;
+    return screenOcrWatchManager.setRegions(nextRegions as PinnedOcrRegion[]);
+  });
+
+  ipcMain.handle("screen-ocr-watch-get-latest-snapshot", (event) => {
+    if (!fromApp(event)) return null;
+    return screenOcrWatchManager.getLatestSnapshot();
+  });
+
+  // ── ScreenTranslator Phase 3: Active Game Window (.exe) Tracker IPC ───────
+  ipcMain.handle("screen-active-window-set-enabled", (event, enabled: unknown) => {
+    if (!fromApp(event)) return false;
+    return activeWindowTracker.setEnabled(Boolean(enabled));
+  });
+
+  ipcMain.handle("screen-active-window-get-last", (event) => {
+    if (!fromApp(event)) return null;
+    return activeWindowTracker.getLastDetected();
+  });
+
+  // ── ScreenTranslator Phase 5: Game Text Hook Bridge IPC ───────────────────
+  ipcMain.handle("screen-hook-get-state", (event) => {
+    if (!fromApp(event)) return null;
+    return hookBridgeManager.getState();
+  });
+
+  ipcMain.handle("screen-hook-start-server", async (event, port?: unknown) => {
+    if (!fromApp(event)) return null;
+    try {
+      return await hookBridgeManager.startServer(typeof port === "number" ? port : undefined);
+    } catch (err) {
+      return {
+        ...hookBridgeManager.getState(),
+        lastError: err instanceof Error ? err.message : "เปิด Hook Server ไม่สำเร็จ",
+      };
+    }
+  });
+
+  ipcMain.handle("screen-hook-stop-server", async (event) => {
+    if (!fromApp(event)) return null;
+    return hookBridgeManager.stopServer();
+  });
+
+  ipcMain.handle("screen-hook-connect-client", (event, wsUrl?: unknown) => {
+    if (!fromApp(event)) return null;
+    try {
+      return hookBridgeManager.connectClient(typeof wsUrl === "string" ? wsUrl : undefined);
+    } catch (err) {
+      return {
+        ...hookBridgeManager.getState(),
+        lastError: err instanceof Error ? err.message : "เชื่อมต่อ WebSocket Hook ไม่สำเร็จ",
+      };
+    }
+  });
+
+  ipcMain.handle("screen-hook-disconnect-client", (event) => {
+    if (!fromApp(event)) return null;
+    return hookBridgeManager.disconnectClient();
+  });
+
+  ipcMain.handle("screen-hook-select-threads", (event, threadIds: unknown) => {
+    if (!fromApp(event) || !Array.isArray(threadIds)) return null;
+    return hookBridgeManager.setSelectedThreads(threadIds as string[]);
+  });
+
+  ipcMain.handle("screen-hook-clear-threads", (event) => {
+    if (!fromApp(event)) return null;
+    return hookBridgeManager.clearThreads();
+  });
+
+  ipcMain.handle("screen-hook-update-config", (event, patch: unknown) => {
+    if (!fromApp(event) || !patch || typeof patch !== "object") return null;
+    return hookBridgeManager.updateConfig(patch as Partial<HookBridgeConfig>);
+  });
+
+  ipcMain.handle("screen-hook-inject-test", (event, text: unknown) => {
+    if (!fromApp(event) || typeof text !== "string") return null;
+    return hookBridgeManager.injectTestText(text);
   });
 
   ipcMain.handle("get-settings", (event) => {
@@ -2127,6 +2582,11 @@ if (gotLock) {
       overlayPrewarmTimer = null;
     }
     destroyOverlayWindow();
+    screenOverlayManager.dispose();
+    screenOcrWatchManager.dispose();
+    activeWindowTracker.dispose();
+    hookBridgeManager.dispose();
+    roiCaptureWorker.dispose();
     ocrJobManager.dispose();
     winOcrWorker.dispose();
     try {
@@ -2134,12 +2594,14 @@ if (gotLock) {
     } catch {
       /* ignore */
     }
+    mouseHookManager.stop();
     globalShortcut.unregisterAll();
     serverStopping = true;
     serverProc?.kill();
   });
 
   app.on("will-quit", () => {
+    mouseHookManager.stop();
     globalShortcut.unregisterAll();
     tray?.destroy();
     tray = null;

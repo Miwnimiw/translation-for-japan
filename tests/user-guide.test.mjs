@@ -216,6 +216,11 @@ test("USER_GUIDE_CONTENT preserves exact verified UI labels, exact error message
     "Windows OCR",
     "Auto (Hybrid)",
     "Gemini AI",
+    "ScreenTranslator",
+    "โหมด Streaming คำแปล AI",
+    "kotoba-screen-translator-cache-v1",
+    "คำในประโยค (0 Token)",
+    "228,401",
     "Data",
     "Clear All Data",
   ];

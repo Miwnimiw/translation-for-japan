@@ -1,7 +1,19 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Check, Copy, ArrowRight, RotateCcw, X, FileText, Sparkles, Loader2 } from "lucide-react";
+import {
+  Check,
+  Copy,
+  ArrowRight,
+  RotateCcw,
+  X,
+  FileText,
+  Sparkles,
+  Loader2,
+  Wand2,
+  Undo2,
+} from "lucide-react";
+import type { OcrCleanupState } from "@/hooks/useOcrFlow";
 
 export interface OcrModalEngineMeta {
   jobId?: string;
@@ -15,9 +27,16 @@ export interface OcrModalEngineMeta {
 interface OcrResultModalProps {
   initialText: string;
   engineMeta?: OcrModalEngineMeta | null;
+  cleanupState?: OcrCleanupState | null;
   isRereading?: boolean;
   rereadError?: string | null;
+  isProofreading?: boolean;
+  proofreadError?: string | null;
+  proofreadNote?: string | null;
   onRereadWithGemini?: () => void;
+  onRestoreRawText?: () => void;
+  onReapplyCleanup?: () => void;
+  onAiProofread?: (currentText: string) => void;
   onConfirm: (finalText: string) => void;
   onCaptureAgain: () => void;
   onCancel: () => void;
@@ -26,9 +45,16 @@ interface OcrResultModalProps {
 export default function OcrResultModal({
   initialText,
   engineMeta = null,
+  cleanupState = null,
   isRereading = false,
   rereadError = null,
+  isProofreading = false,
+  proofreadError = null,
+  proofreadNote = null,
   onRereadWithGemini,
+  onRestoreRawText,
+  onReapplyCleanup,
+  onAiProofread,
   onConfirm,
   onCaptureAgain,
   onCancel,
@@ -117,10 +143,57 @@ export default function OcrResultModal({
           </button>
         </div>
 
-        {/* Inline AI Re-read Error (preserves existing OCR text) */}
+        {/* Inline AI Re-read or Proofread Error (preserves existing OCR text) */}
         {rereadError && (
           <div className="px-3 py-2 rounded-lg border border-vermilion/30 bg-vermilion/10 text-vermilion text-xs">
             อ่านใหม่ด้วย AI ไม่สำเร็จ: {rereadError}
+          </div>
+        )}
+        {proofreadError && (
+          <div className="px-3 py-2 rounded-lg border border-vermilion/30 bg-vermilion/10 text-vermilion text-xs">
+            ตรวจแก้คำผิดด้วย AI ไม่สำเร็จ: {proofreadError}
+          </div>
+        )}
+        {proofreadNote && !proofreadError && (
+          <div className="px-3 py-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs">
+            {proofreadNote}
+          </div>
+        )}
+
+        {/* Auto-Clean / AI Proofread Summary Banner with 1-click Undo */}
+        {cleanupState && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border border-emerald-500/25 bg-emerald-500/5 text-xs">
+            <div className="flex items-center gap-1.5 text-emerald-800 dark:text-emerald-200 min-w-0">
+              <Sparkles size={13} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <span className="truncate">
+                {cleanupState.isRestored
+                  ? "คืนค่าข้อความต้นฉบับแล้ว"
+                  : cleanupState.source === "ai"
+                    ? `แก้คำผิดด้วย ${cleanupState.providerLabel || "AI"} แล้ว: ${cleanupState.summaryLabel}`
+                    : `ปรับข้อความอัตโนมัติ (0 Token): ${cleanupState.summaryLabel}`}
+              </span>
+            </div>
+            {!cleanupState.isRestored && onRestoreRawText ? (
+              <button
+                type="button"
+                disabled={isRereading || isProofreading}
+                onClick={onRestoreRawText}
+                className="kotoba-btn focus-ring inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-45 shrink-0"
+              >
+                <Undo2 size={11} />
+                คืนค่าต้นฉบับ
+              </button>
+            ) : cleanupState.isRestored && onReapplyCleanup ? (
+              <button
+                type="button"
+                disabled={isRereading || isProofreading}
+                onClick={onReapplyCleanup}
+                className="kotoba-btn focus-ring inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-45 shrink-0"
+              >
+                <Sparkles size={11} />
+                ใช้ข้อความที่ปรับแล้ว
+              </button>
+            ) : null}
           </div>
         )}
 
@@ -130,27 +203,45 @@ export default function OcrResultModal({
             <label className="text-xs font-medium text-ink-soft dark:text-ink-dark/70">
               ข้อความที่ตรวจจับได้ (สามารถพิมพ์แก้ไขได้):
             </label>
-            {onRereadWithGemini && engineMeta && (
-              <button
-                type="button"
-                disabled={isRereading || !canReread}
-                onClick={onRereadWithGemini}
-                title="ใช้ Gemini Vision อ่านภาพเดิมซ้ำเพื่อความแม่นยำสูงสุด (ไม่ต้องแคปใหม่)"
-                className="kotoba-btn focus-ring inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 rounded-md border border-ai-300 dark:border-ai-500 bg-ai-50/70 dark:bg-ai-700/20 text-ai-700 dark:text-ai-200 hover:bg-ai-100 dark:hover:bg-ai-700/40 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-              >
-                {isRereading ? (
-                  <Loader2 size={12} className="animate-spin" />
-                ) : (
-                  <Sparkles size={12} className="kotoba-icon-sparkle" />
-                )}
-                <span>{isRereading ? "กำลังอ่านใหม่ด้วย AI..." : "อ่านใหม่ด้วย AI (Gemini)"}</span>
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {onAiProofread && (
+                <button
+                  type="button"
+                  disabled={isRereading || isProofreading || !text.trim()}
+                  onClick={() => onAiProofread(text)}
+                  title="ให้ AI ตรวจแก้คำที่ OCR อ่านเพี้ยนและตัดเศษข้อความไม่เกี่ยวข้อง (ส่งเฉพาะข้อความ ประหยัด Token)"
+                  className="kotoba-btn focus-ring inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 rounded-md border border-emerald-500/40 bg-emerald-500/5 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/15 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  {isProofreading ? (
+                    <Loader2 size={12} className="animate-spin" />
+                  ) : (
+                    <Wand2 size={12} />
+                  )}
+                  <span>{isProofreading ? "กำลังแก้คำผิด..." : "แก้คำผิดด้วย AI"}</span>
+                </button>
+              )}
+              {onRereadWithGemini && engineMeta && (
+                <button
+                  type="button"
+                  disabled={isRereading || isProofreading || !canReread}
+                  onClick={onRereadWithGemini}
+                  title="ใช้ Gemini Vision อ่านภาพเดิมซ้ำเพื่อความแม่นยำสูงสุด (ไม่ต้องแคปใหม่)"
+                  className="kotoba-btn focus-ring inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 rounded-md border border-ai-300 dark:border-ai-500 bg-ai-50/70 dark:bg-ai-700/20 text-ai-700 dark:text-ai-200 hover:bg-ai-100 dark:hover:bg-ai-700/40 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  {isRereading ? (
+                    <Loader2 size={12} className="animate-spin" />
+                  ) : (
+                    <Sparkles size={12} className="kotoba-icon-sparkle" />
+                  )}
+                  <span>{isRereading ? "กำลังอ่านใหม่ด้วย AI..." : "อ่านใหม่ด้วย AI (Gemini)"}</span>
+                </button>
+              )}
+            </div>
           </div>
           <textarea
             value={text}
             onChange={(e) => setText(e.target.value)}
-            disabled={isRereading}
+            disabled={isRereading || isProofreading}
             rows={6}
             placeholder="ข้อความที่ตรวจจับได้จะปรากฏที่นี่..."
             className="focus-ring w-full resize-y rounded-lg border border-line dark:border-line-dark bg-transparent px-3.5 py-3 text-sm text-ink dark:text-ink-dark placeholder:text-ink-soft/40 dark:placeholder:text-ink-dark/30 leading-relaxed font-sans disabled:opacity-60"

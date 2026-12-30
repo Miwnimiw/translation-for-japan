@@ -203,3 +203,69 @@ export const TranslationApiResponseSchema = z.union([
 ]);
 
 export type TranslationApiResponse = z.infer<typeof TranslationApiResponseSchema>;
+
+export const MAX_OCR_CLEAN_TEXT_LENGTH = 2000;
+
+export const OcrCleanRequestSchema = z
+  .object({
+    text: z
+      .string()
+      .trim()
+      .min(1, "กรุณาป้อนข้อความที่ต้องการปรับแก้")
+      .max(
+        MAX_OCR_CLEAN_TEXT_LENGTH,
+        `ข้อความยาวเกินไป (สูงสุด ${MAX_OCR_CLEAN_TEXT_LENGTH} ตัวอักษร)`
+      ),
+    provider: TranslationProviderEnum.default("gemini"),
+    localConfig: LocalAiRequestConfigSchema.optional(),
+    cloudConfig: CloudAiRequestConfigSchema.optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.provider === "local" && !val.localConfig) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["localConfig"],
+        message: "กรุณาระบุการตั้งค่า Local AI",
+      });
+    }
+    if (val.provider === "cloud" && !val.cloudConfig) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["cloudConfig"],
+        message: "กรุณาระบุการตั้งค่าผู้ให้บริการ Cloud AI",
+      });
+    }
+  });
+
+export type OcrCleanRequest = z.infer<typeof OcrCleanRequestSchema>;
+
+export const OcrProofreadOutputSchema = z.object({
+  cleanedText: z.string().min(1, "ผลลัพธ์ข้อความว่างเปล่า"),
+  changesSummary: z.string().nullable().optional(),
+});
+
+export type OcrProofreadOutput = z.infer<typeof OcrProofreadOutputSchema>;
+
+export const FreeWebTranslatorEngineEnum = z.enum(["google-free", "bing-free"]);
+export type FreeWebTranslatorEngineType = z.infer<typeof FreeWebTranslatorEngineEnum>;
+
+export const FreeWebTranslateRequestSchema = z.object({
+  text: z
+    .string()
+    .trim()
+    .min(1, "กรุณาป้อนข้อความที่ต้องการแปล")
+    .max(1200, "ข้อความยาวเกินไป (สูงสุด 1,200 ตัวอักษร)"),
+  engine: FreeWebTranslatorEngineEnum.default("google-free"),
+  sourceLanguage: SourceLanguageChoiceEnum.default("auto"),
+  glossary: z
+    .array(
+      z.object({
+        find: z.string().min(1).max(120),
+        replace: z.string().max(120),
+      })
+    )
+    .max(40)
+    .optional(),
+});
+
+export type FreeWebTranslateRequest = z.infer<typeof FreeWebTranslateRequestSchema>;

@@ -17,6 +17,11 @@ import type {
 import { lemmatizeEnglish } from "./en-lemmatize";
 import { deinflectJapanese } from "./jp-deinflect";
 import {
+  collectSentenceLookupKeys,
+  scanJapaneseSentenceWithTables,
+  type SentenceScanResult,
+} from "./jp-sentence-scanner";
+import {
   type TranslationCacheKeyParams,
   normalizeLookupText,
 } from "./translation-cache";
@@ -913,6 +918,74 @@ export async function lookupLocalDictionaryAsync(
     return rankAndGroupDictionaryMatches(dedupedMatches, undefined, {
       surfaceIsKanaOnly: shouldProbeReading,
     });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Single-transaction batched IndexedDB lookup for the 0-Token Yomitan-style Japanese sentence scanner.
+ * - Opens ONE readonly transaction for all candidate substrings in the sentence (sub-15ms).
+ * - Never mutates API-savings telemetry (`recordDictionaryHit`).
+ * - Safe-default: returns `null` if disabled, unavailable, or on any storage error.
+ */
+export async function scanJapaneseSentenceAsync(
+  text: string,
+  options?: { maxWords?: number }
+): Promise<SentenceScanResult | null> {
+  if (!isBrowser() || !getDictionaryEnabled()) return null;
+  if (!hasIndexedDb()) return null;
+
+  const { termKeys, readingKeys } = collectSentenceLookupKeys(text);
+  if (termKeys.length === 0 && readingKeys.length === 0) {
+    return { words: [], scannedLength: 0, truncated: false };
+  }
+
+  try {
+    const db = await openDictionaryDb();
+
+    if (!seedCheckDone && !seedInFlightPromise) {
+      void ensureStarterSeeded();
+    }
+
+    const packsMap = await readAllPackMetas(db);
+    const enabledPacks = new Map<string, DictionaryPackMeta>();
+    for (const [id, meta] of packsMap.entries()) {
+      if (meta.enabled) enabledPacks.set(id, meta);
+    }
+    if (enabledPacks.size === 0) return null;
+
+    const tx = db.transaction(STORE_ENTRIES, "readonly");
+    const entryStore = tx.objectStore(STORE_ENTRIES);
+    const termIndex = entryStore.index(INDEX_NORMALIZED_TERM);
+    const readingIndex = entryStore.index(INDEX_NORMALIZED_READING);
+
+    const [termResultsList, readingResultsList] = await Promise.all([
+      Promise.all(termKeys.map((key) => queryIndexGetAll(termIndex, key))),
+      readingKeys.length > 0
+        ? Promise.all(readingKeys.map((key) => queryIndexGetAll(readingIndex, key)))
+        : Promise.resolve([] as DictionaryEntry[][]),
+    ]);
+
+    const rowsByTerm = new Map<string, DictionaryEntry[]>();
+    for (let i = 0; i < termKeys.length; i += 1) {
+      if (termResultsList[i].length > 0) {
+        rowsByTerm.set(termKeys[i], termResultsList[i]);
+      }
+    }
+
+    const rowsByReading = new Map<string, DictionaryEntry[]>();
+    for (let i = 0; i < readingKeys.length; i += 1) {
+      if (readingResultsList[i].length > 0) {
+        rowsByReading.set(readingKeys[i], readingResultsList[i]);
+      }
+    }
+
+    return scanJapaneseSentenceWithTables(
+      text,
+      { rowsByTerm, rowsByReading, enabledPacks },
+      options
+    );
   } catch {
     return null;
   }

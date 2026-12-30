@@ -1,18 +1,25 @@
 "use client";
 
-import { Check, Copy, Languages, Loader2, Sparkles } from "lucide-react";
-import type { ElectronOcrJobMeta } from "@/hooks/useOcrFlow";
+import { Check, Copy, Languages, Loader2, Sparkles, Undo2, Wand2 } from "lucide-react";
+import type { ElectronOcrJobMeta, OcrCleanupState } from "@/hooks/useOcrFlow";
 
 interface OcrExtractedTextBoxProps {
   text: string;
   onTextChange: (value: string) => void;
   isElectron: boolean;
   lastElectronJobMeta: ElectronOcrJobMeta | null;
+  cleanupState?: OcrCleanupState | null;
   isOcrLoading: boolean;
+  isProofreading?: boolean;
+  proofreadError?: string | null;
+  proofreadNote?: string | null;
   translating: boolean;
   hasTranslationData: boolean;
   copied: boolean;
   onRereadWithGemini: () => void;
+  onRestoreRawText?: () => void;
+  onReapplyCleanup?: () => void;
+  onAiProofread?: () => void;
   onTranslateJapan: () => void;
   onTranslateEnglish: () => void;
   onCopy: () => void;
@@ -24,11 +31,18 @@ export default function OcrExtractedTextBox({
   onTextChange,
   isElectron,
   lastElectronJobMeta,
+  cleanupState = null,
   isOcrLoading,
+  isProofreading = false,
+  proofreadError = null,
+  proofreadNote = null,
   translating,
   hasTranslationData,
   copied,
   onRereadWithGemini,
+  onRestoreRawText,
+  onReapplyCleanup,
+  onAiProofread,
   onTranslateJapan,
   onTranslateEnglish,
   onCopy,
@@ -48,11 +62,27 @@ export default function OcrExtractedTextBox({
             </span>
           )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {onAiProofread && (
+            <button
+              type="button"
+              disabled={isOcrLoading || isProofreading || !text.trim()}
+              onClick={onAiProofread}
+              title="ให้ AI ตรวจแก้คำที่ OCR อ่านเพี้ยนและตัดเศษข้อความไม่เกี่ยวข้อง (ส่งเฉพาะข้อความ)"
+              className="kotoba-btn focus-ring inline-flex items-center gap-1 text-[11px] font-medium px-2 py-1 rounded-md border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              {isProofreading ? (
+                <Loader2 size={12} className="animate-spin" />
+              ) : (
+                <Wand2 size={12} />
+              )}
+              {isProofreading ? "กำลังแก้คำผิด..." : "แก้คำผิดด้วย AI"}
+            </button>
+          )}
           {isElectron && lastElectronJobMeta && (
             <button
               type="button"
-              disabled={isOcrLoading || !lastElectronJobMeta.hasRetainedCrop}
+              disabled={isOcrLoading || isProofreading || !lastElectronJobMeta.hasRetainedCrop}
               onClick={onRereadWithGemini}
               className="kotoba-btn focus-ring inline-flex items-center gap-1 text-[11px] font-medium px-2 py-1 rounded-md border border-ai-300 dark:border-ai-500 text-ai-700 dark:text-ai-200 hover:bg-ai-50 dark:hover:bg-ai-700/20 disabled:opacity-40 disabled:cursor-not-allowed"
             >
@@ -63,6 +93,53 @@ export default function OcrExtractedTextBox({
           <span>{text.length} ตัวอักษร</span>
         </div>
       </div>
+
+      {cleanupState && (
+        <div className="px-4 py-2 border-b border-line dark:border-line-dark bg-emerald-500/5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-1.5 text-emerald-800 dark:text-emerald-200 min-w-0">
+            <Sparkles size={13} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
+            <span className="truncate">
+              {cleanupState.isRestored
+                ? "คืนค่าข้อความต้นฉบับจาก OCR แล้ว"
+                : cleanupState.source === "ai"
+                  ? `แก้คำผิดด้วย ${cleanupState.providerLabel || "AI"} แล้ว: ${cleanupState.summaryLabel}`
+                  : `ปรับข้อความอัตโนมัติ (0 Token): ${cleanupState.summaryLabel}`}
+            </span>
+          </div>
+          {!cleanupState.isRestored && onRestoreRawText ? (
+            <button
+              type="button"
+              disabled={isOcrLoading || isProofreading}
+              onClick={onRestoreRawText}
+              className="kotoba-btn focus-ring inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-40 shrink-0"
+            >
+              <Undo2 size={11} />
+              คืนค่าต้นฉบับ
+            </button>
+          ) : cleanupState.isRestored && onReapplyCleanup ? (
+            <button
+              type="button"
+              disabled={isOcrLoading || isProofreading}
+              onClick={onReapplyCleanup}
+              className="kotoba-btn focus-ring inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-40 shrink-0"
+            >
+              <Sparkles size={11} />
+              ใช้ข้อความที่ปรับแล้ว
+            </button>
+          ) : null}
+        </div>
+      )}
+
+      {proofreadError && (
+        <div className="px-4 py-2 border-b border-vermilion/20 bg-vermilion/10 text-vermilion text-xs">
+          ตรวจแก้คำผิดด้วย AI ไม่สำเร็จ: {proofreadError}
+        </div>
+      )}
+      {proofreadNote && !proofreadError && (
+        <div className="px-4 py-2 border-b border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs">
+          {proofreadNote}
+        </div>
+      )}
 
       <textarea
         value={text}

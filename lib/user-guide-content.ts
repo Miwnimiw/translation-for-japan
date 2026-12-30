@@ -192,7 +192,7 @@ export const GUIDE_TABS: readonly GuideTabDefinition[] = Object.freeze([
     id: "zero-token",
     key: "guide.tab.zero-token",
     label: "Zero-Token",
-    description: "เข้าใจแคชคำแปล พจนานุกรมในเครื่อง และ Local AI แบบง่าย ๆ",
+    description: "เข้าใจแคชคำแปล พจนานุกรม 228k คำ, คำในประโยค 0 Token, แคช ScreenTranslator และ Local AI",
   },
   {
     id: "quota-errors",
@@ -204,13 +204,13 @@ export const GUIDE_TABS: readonly GuideTabDefinition[] = Object.freeze([
     id: "features",
     key: "guide.tab.features",
     label: "ฟีเจอร์",
-    description: "วิธีใช้ Translation, OCR, Saved Text, Flashcards, ปรับแต่งธีม และจัดการข้อมูล",
+    description: "วิธีใช้ Translation, OCR, ScreenTranslator, Saved Text, Flashcards, ธีม และจัดการข้อมูล",
   },
   {
     id: "troubleshoot-faq",
     key: "guide.tab.troubleshoot-faq",
     label: "แก้ปัญหา/FAQ",
-    description: "ตารางอาการพบบ่อยและคำถามยอดฮิตสำหรับมือใหม่",
+    description: "วิธีแก้ปัญหาพบบ่อย (API, Local AI, OCR, ScreenTranslator) และคำถามยอดฮิต",
   },
 ]);
 
@@ -218,7 +218,8 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
   meta: {
     key: "guide.meta.root",
     title: "คู่มือการใช้งาน (User Guide)",
-    subtitle: "ตั้งค่า Gemini & Cloud AI หลายค่าย, โหมดประหยัดโควตา (Zero-Token), OCR และวิธีแก้ปัญหาพบบ่อย",
+    subtitle:
+      "ตั้งค่า Gemini & Cloud AI หลายค่าย, โหมดประหยัดโควตา (Zero-Token), OCR, ScreenTranslator แปลหน้าจอเกม และวิธีแก้ปัญหาพบบ่อย",
     backLabel: "Settings",
   },
   tabs: GUIDE_TABS,
@@ -281,8 +282,8 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
       },
       {
         key: "guide.quick-start.step-6",
-        title: "6. (ทางเลือก) เปิดโหมดประหยัดโควตาและ OCR",
-        body: "เข้าไปที่ “Local Cloud & Zero-Token Mode” เพื่อจัดการแคช พจนานุกรมในเครื่อง หรือเชื่อม Ollama / LM Studio สำหรับแปลประโยคแบบ 0 Token และตั้งค่า “Windows OCR” ในหมวด “Desktop App” สำหรับจับภาพหน้าจอด้วยคีย์ลัด Ctrl+Shift+E (แนะนำมากหากใช้ Cloud AI ค่ายอื่นโดยไม่ได้ใส่ Gemini Key)",
+        title: "6. (ทางเลือก) เปิดโหมดประหยัดโควตา, OCR และ ScreenTranslator แปลเกม",
+        body: "เข้าไปที่ “Local Cloud & Zero-Token Mode” เพื่อกดดาวน์โหลดชุดพจนานุกรมเสริม (รวมสูงสุด 228,401 คำ + Grammar Pack N5–N1) หรือเชื่อม Ollama / LM Studio, ตั้งค่า “Windows OCR” และคีย์ลัดอิสระ (รองรับปุ่มข้างเมาส์ Mouse3–Mouse5) ในหมวด “Desktop App” และเปิดเมนู “ScreenTranslator” ด้านซ้ายเพื่อแปลหน้าจอเกม / Visual Novel แบบเรียลไทม์ด้วย Google/Bing Free (0 Quota) หรือ AI Streaming",
         action: {
           key: "guide.quick-start.action-local-cloud",
           label: "ไปที่ Local Cloud & Zero-Token Mode",
@@ -293,8 +294,8 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
     callout: {
       key: "guide.quick-start.callout-no-key",
       tone: "tip",
-      title: "ยังไม่มี API Key ก็เริ่มลองใช้งานบางส่วนได้ทันที",
-      body: "คำศัพท์เดี่ยวในพจนานุกรมชุดเริ่มต้น (572 คำ ที่ผ่านการตรวจทานแล้ว), แคชคำแปลเดิม, Saved Text และ Flashcards ที่บันทึกไว้ใช้งานได้โดยไม่ต้องใช้ API Key และหากติดตั้ง Ollama / LM Studio ก็สามารถเปิด “เปิดใช้งาน Local AI Mode (Zero-Token)” เพื่อแปลประโยคยาวแบบไม่ใช้ Cloud API ได้เช่นกัน",
+      title: "ยังไม่มี API Key ก็ใช้งาน Kotoba และ ScreenTranslator ได้ทันที",
+      body: "คำศัพท์เดี่ยวในพจนานุกรมชุดเริ่มต้น (572 คำ) + ชุดพจนานุกรมเสริมกว่า 228,000 คำที่กดดาวน์โหลดเพิ่มได้ในคลิกเดียว, การ์ด “คำในประโยค (0 Token)”, ScreenTranslator โหมด Google Free / Bing Free (0 Quota), แคชคำแปลเดิม, Saved Text และ Flashcards ใช้งานได้โดยไม่ต้องใส่ API Key และหากติดตั้ง Ollama / LM Studio ก็เปิด “เปิดใช้งาน Local AI Mode (Zero-Token)” เพื่อแปลประโยคยาวแบบออฟไลน์ได้ด้วย",
     },
   },
 
@@ -447,7 +448,8 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
         hardwareNote: "ไม่ต้องใช้การ์ดจอ ใช้งานได้บนโน้ตบุ๊กทั่วไป มาพร้อมชุดเริ่มต้น 572 คำในตัว (ผ่านการตรวจทานแล้ว)",
         controls: [
           "เปิด/ปิดได้ตลอดเวลาที่สวิตช์ “เปิดใช้งานพจนานุกรมในเครื่อง” (การปิดพจนานุกรมไม่กระทบแคชคำแปล)",
-          "กด “จัดการชุดพจนานุกรม” เพื่อเปิด/ปิด ลบ กด “กู้คืนชุดเริ่มต้น” หรือใช้ช่อง “ทดสอบค้นหาแบบออฟไลน์ (0 Token)”",
+          "กด “จัดการชุดพจนานุกรม” เพื่อกดปุ่มดาวน์โหลดและติดตั้งชุดพจนานุกรมเสริมอัตโนมัติ (ชุด JMdict แปลไทยรวมสูงสุด 228,401 คำ + Grammar Pack N5–N1), เปิด/ปิด ลบ กด “กู้คืนชุดเริ่มต้น” หรือใช้ช่อง “ทดสอบค้นหาแบบออฟไลน์ (0 Token)”",
+          "รองรับกฎผันคำญี่ปุ่นขั้นสูง (กริยา คุณศัพท์ คำนาม+Copula และภาษาพูดในเกม/อนิเมะ เช่น 食べちゃった → 食べる, 学生だった → 学生) และใช้ร่วมกับการ์ด “คำในประโยค (0 Token)” และป๊อปอัปชี้คำบน ScreenTranslator Overlay",
           "กด “นำเข้า Pack (.json)” เพื่อเพิ่มชุดคำศัพท์รูปแบบ kotoba-dictionary-pack เวอร์ชัน 1 (รองรับสูงสุด 25 MB / 50,000 คำต่อไฟล์; ชุดเริ่มต้นมี priority 0 และชุดนำเข้ามีค่าเริ่มต้น priority 100)",
         ],
         limitations: [
@@ -466,6 +468,7 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
         hardwareNote: "ต้องใช้ RAM และแนะนำให้มีการ์ดจอ (GPU) ตามขนาดโมเดล — กด “ดูสเปกคอมที่แนะนำ (3 ระดับ)” เพื่อเทียบสเปกได้ตลอด (บน Desktop จะตรวจ RAM และจำนวนคอร์ CPU ให้ดูด้วย)",
         controls: [
           "เปิดที่สวิตช์ “เปิดใช้งาน Local AI Mode (Zero-Token)” แล้วเลือก Preset (Ollama 11434 / LM Studio 1234 / Custom Localhost)",
+          "สำหรับ Ollama: ติดตั้งแล้วรันคำสั่งโหลดโมเดลใน PowerShell เช่น ollama pull qwen2.5:7b (RAM 16 GB แนะนำ) หรือ ollama pull qwen2.5:3b (RAM 8 GB) โดยค้นหาโมเดลเพิ่มได้ที่ ollama.com/library — ส่วน LM Studio ให้ไปที่แท็บ Developer แล้วกด Start Server ก่อนเชื่อม",
           "รองรับเฉพาะที่อยู่ในเครื่อง (http://127.0.0.1:<port> หรือ http://localhost:<port>) เท่านั้นเพื่อความปลอดภัย",
           "กด “ทดสอบการเชื่อมต่อ & โหลดรายชื่อโมเดล” แล้วเลือกโมเดลในช่อง “โมเดลที่ใช้แปล (Model)”",
           "สวิตช์ “สลับไปใช้ Gemini API อัตโนมัติเมื่อ Local AI ไม่ตอบสนอง” ปิดเป็นค่าเริ่มต้น เพื่อกันไม่ให้เสียโควตาคลาวด์โดยไม่รู้ตัว (หากเปิดไว้ ระบบจะสลับไปใช้ผู้ให้บริการ Cloud AI หลักที่คุณเลือกอยู่)",
@@ -508,6 +511,20 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
         offlineSupport: "Windows OCR ออฟไลน์ได้ (ต้องมีชุดภาษา Windows)",
       },
       {
+        key: "guide.zero-token.matrix-sentence-words",
+        feature: "คำในประโยค (0 Token) & ชี้คำบน Overlay",
+        needsKey: "ไม่ต้องใช้",
+        usesTokens: "0 Token (พจนานุกรมในเครื่อง + แคชศัพท์ ST)",
+        offlineSupport: "ใช้งานออฟไลน์ได้ 100%",
+      },
+      {
+        key: "guide.zero-token.matrix-screen-translator",
+        feature: "ScreenTranslator (แปลหน้าจอเกม / VN)",
+        needsKey: "ไม่ต้องใช้หากเลือก Google/Bing Free หรือ Local AI",
+        usesTokens: "0 Quota (Google/Bing Free, WinOCR, แคช ST) / ใช้เมื่อเลือก Cloud AI",
+        offlineSupport: "WinOCR + Hook + แคช ST + Local AI ออฟไลน์ได้",
+      },
+      {
         key: "guide.zero-token.matrix-saved",
         feature: "Saved Text & Flashcards (ข้อมูลเดิม)",
         needsKey: "ไม่ต้องใช้",
@@ -519,7 +536,7 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
       key: "guide.zero-token.honest-limits",
       tone: "warning",
       title: "ข้อจำกัดที่ควรรู้ตรงไปตรงมา",
-      body: "คำว่า “ออฟไลน์” หมายถึงไม่ต้องใช้เน็ตเมื่อมีข้อมูล/โมเดลพร้อมอยู่ในเครื่องแล้ว ชุดพจนานุกรมที่ติดมากับแอปมี 572 คำ (หากต้องการคลังคำใหญ่ขึ้นต้องนำเข้าไฟล์ .json เพิ่มเอง) และพจนานุกรมในเครื่องไม่สามารถแปลประโยคยาวหรืออ่านภาพ OCR แทน AI ได้",
+      body: "คำว่า “ออฟไลน์” หมายถึงไม่ต้องใช้เน็ตเมื่อมีข้อมูล/โมเดลพร้อมอยู่ในเครื่องแล้ว ชุดพจนานุกรมที่ติดมาอัตโนมัติมี 572 คำ และคุณสามารถกดดาวน์โหลดชุดพจนานุกรมเสริม (รวมสูงสุด 228,401 คำ + Grammar Pack N5–N1) จากปุ่มในหน้าจัดการพจนานุกรมได้ในคลิกเดียว โดยพจนานุกรมในเครื่องใช้สำหรับเปิดคำศัพท์/แยกคำในประโยค ส่วนการแปลประโยคยาวออฟไลน์ต้องใช้ Local AI (Ollama / LM Studio)",
     },
     actions: [
       {
@@ -539,6 +556,13 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
         label: "ดาวน์โหลด Ollama (สำหรับรัน Local AI)",
         url: "https://ollama.com",
         note: "โปรแกรมภายนอกติดตั้งแยกจาก Kotoba · ตรวจสอบความต้องการระบบจากเว็บผู้พัฒนา",
+        verifyExternal: true,
+      },
+      {
+        key: "guide.zero-token.link-ollama-library",
+        label: "คลังโมเดล Ollama (ค้นหาคำสั่ง ollama pull เช่น qwen2.5:7b)",
+        url: "https://ollama.com/library",
+        note: "ลิงก์ภายนอก · เลือกขนาดโมเดลตาม RAM/VRAM เครื่องแล้วคัดลอกคำสั่งมารันใน PowerShell",
         verifyExternal: true,
       },
       {
@@ -923,6 +947,7 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
         bullets: [
           "กด Enter เพื่อแปลทันที และ Shift+Enter เพื่อขึ้นบรรทัดใหม่ (รองรับ IME ภาษาญี่ปุ่น) หรือลากคลุมเฉพาะคำที่ต้องการแล้วกดแปลเพื่อแปลเฉพาะส่วนที่เลือก",
           "ระบบค้นหาจาก Saved Text → แคชในเครื่อง → พจนานุกรมในเครื่องก่อนเสมอ (0 Token) เมื่อพบคำในพจนานุกรมจะขึ้นป้าย “จากพจนานุกรมในเครื่อง (0 Token)” และกด “แปลละเอียดด้วย AI” เพิ่มได้",
+          "การ์ด “คำในประโยค (0 Token)” ใต้ผลแปลภาษาญี่ปุ่น (หลักการ Yomitan Longest-Match): แยกประโยคยาวเป็นคำศัพท์พร้อมคำอ่าน ความหมายไทย รูปผันกริยา และระดับ JLPT คลิกสร้าง Flashcard ได้ทันทีโดยไม่เปลือง AI Token",
           "โหมด “บริบทต่อเนื่อง (0/3)” ปิดเป็นค่าเริ่มต้นเพื่อให้คำเดี่ยวค้นจากพจนานุกรมได้ทันที เปิดเมื่อต้องการให้ AI จำบทสนทนาก่อนหน้าสูงสุด 3 ประโยค (กด “ล้างบริบท” ได้ทุกเมื่อ)",
           "รองรับการแปลและ “วิเคราะห์คำศัพท์และไวยากรณ์เชิงลึก” ผ่านทั้ง Local AI, Gemini และผู้ให้บริการ Cloud AI ค่ายอื่น (OpenAI, OpenRouter, Groq, DeepSeek, Claude, Custom) พร้อมปุ่ม “แปลละเอียดด้วย Gemini AI” เมื่อใช้ Local AI",
         ],
@@ -938,9 +963,10 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
         title: "Text Extractor / OCR (จับภาพเกม / มังงะ / รูปภาพ)",
         subtitle: "ลากครอบหน้าจอแบบ PowerToys หรืออัปโหลดรูป แก้ไขข้อความ แล้วแปลได้ทันทีในหน้าเดียว",
         bullets: [
-          "มี 3 โหมด: Screen Region Capture (กด Ctrl+Shift+E จากแอปใดก็ได้บน Windows Desktop), Upload Image (JPG/PNG/WEBP สูงสุด 8MB) และ Manual Text Extractor พร้อมระบบกันภาพพื้นหลังเรียบ (Blank Guard) ไม่ให้เสียโควตาเปล่า",
+          "มี 3 โหมด: Screen Region Capture (กด Ctrl+Shift+E หรือคีย์ลัดที่ตั้งเอง รวมถึงปุ่มข้างเมาส์ Mouse3–Mouse5 จากแอปใดก็ได้บน Windows Desktop), Upload Image (JPG/PNG/WEBP สูงสุด 8MB) และ Manual Text Extractor พร้อมระบบกันภาพพื้นหลังเรียบ (Blank Guard)",
           "เลือก OCR Engine ได้ 3 แบบในหมวด “Desktop App”: “Auto (Hybrid)” (ค่าเริ่มต้น: Windows OCR 0 Quota ก่อนแล้วค่อยสลับไป Gemini อัตโนมัติ), “Windows OCR” (0 Quota เท่านั้น) และ “Gemini AI” (แม่นยำสูงสุด)",
-          "บน Desktop มีแคชภาพ OCR ในเครื่อง (ขึ้นป้าย “จากแคช (0 Token)” เมื่อจับภาพเดิมซ้ำ) และมีปุ่ม “อ่านใหม่ด้วย AI (Gemini)” ในคลิกเดียวหาก Windows OCR อ่านเพี้ยน",
+          "ระบบล้างข้อความ OCR อัตโนมัติ 2 ชั้น: ชั้นที่ 1 ล้างขยะ OCR แบบ 0 Token อัตโนมัติ (ตัดตัวอักษรภาษาอื่นหลงมา, เศษตัวพิมพ์เล็กติดคำ, ลูกศร UI เกม ▼ พร้อมปุ่มคืนค่าต้นฉบับ) และชั้นที่ 2 ปุ่ม “แก้คำผิดด้วย AI” สำหรับคำที่อ่านเพี้ยนหนัก",
+          "บน Desktop มีแคชภาพ OCR ในเครื่อง (ขึ้นป้าย “จากแคช (0 Token)” เมื่อจับภาพเดิมซ้ำ) มีการ์ด “คำในประโยค (0 Token)” ใต้ผลแปล และปุ่ม “อ่านใหม่ด้วย AI (Gemini)” ในคลิกเดียวหาก Windows OCR อ่านเพี้ยน",
           "สามารถกดแปลตรงจากหน้า Text Extractor ได้ทันที โดยใช้ระบบค้นหาในเครื่อง (Saved Text → แคช → พจนานุกรม) และผู้ให้บริการ Local AI / Cloud AI ที่เลือกไว้ หากใช้ Cloud AI ค่ายอื่นโดยไม่มี Gemini Key ให้ตั้ง OCR เป็น “Windows OCR” พร้อมติดตั้งชุดภาษาญี่ปุ่น (Windows Settings → Time & language → Language & region → Add Japanese)",
         ],
         offlineNote: "Windows OCR และแคชภาพ OCR ทำงานออฟไลน์และไม่ใช้ Token เมื่อเครื่องมีชุดภาษาที่ต้องการ",
@@ -955,11 +981,31 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
         },
       },
       {
+        key: "guide.features.screen-translator",
+        title: "ScreenTranslator (แปลหน้าจอเกม & Visual Novel แบบเรียลไทม์)",
+        subtitle: "หน้าต่าง Overlay ลอยทับเกม พร้อมเมนูตั้งค่าแยก 6 หมวดหมู่, Auto-OCR, Game Hook, AI Streaming และชี้คำแปลไทย 0 Token",
+        bullets: [
+          "จัดการง่ายผ่าน 6 หมวดหมู่ด้านซ้าย: การตั้งค่าหลัก (ภาษา + ช่องทางรับข้อความ OCR / HOOK / Clipboard), เครื่องมือแปลภาษา, การแสดงผล Overlay, กรองข้อความ & โปรไฟล์เกม (.exe), เสียงอ่าน & Anki และ ประวัติ & ทดสอบ",
+          "3 ช่องทางรับข้อความจากเกม: 1) Auto-OCR ปักหมุดกรอบจับภาพเปลี่ยนอัตโนมัติ (dHash + Typewriter Debounce + Windows OCR 0 Token + Contrast Enhance + Local Neural MangaOCR), 2) Game Text Hook Bridge (Server 127.0.0.1:9009 WS/HTTP และ Client ต่อ Textractor/Agent/LunaHook แบบไม่ฉีด DLL พร้อมล็อก Thread และป้ายชื่อตัวละคร Speaker Badge), 3) Clipboard Auto-Translate",
+          "เครื่องมือแปลเร็วและเทียบคู่ได้: เลือก Google Free / Bing Free (0 Quota, ~150–300ms) หรือ AI ที่ตั้งไว้ พร้อมโหมดเทียบคู่ 2 เครื่องพร้อมกัน และ “โหมด Streaming คำแปล AI” ให้คำแปลไทยไหลขึ้นทีละคำบน Overlay ทันทีไม่ต้องรอจบประโยค",
+          "Floating Overlay ครบเครื่อง: ปรับสีตัวอักษรต้นฉบับ/คำแปล ขนาดฟอนต์ จัดชิดซ้าย/กึ่งกลาง ความเข้มพื้นหลัง และโหมดคลิกทะลุ (Click-Through) บนแถบหัว Overlay กดได้ทันทีทั้ง ปักหมุดกรอบ OCR ใหม่ (ลบกรอบเก่าแทนที่ทันที), เริ่ม/หยุด Auto-OCR, สแกนทันที, Reload แปลใหม่ข้ามแคช, Save Text ทั้งประโยค, ย้อนดู/ลบประวัติเฉพาะรายการ และล้างประวัติทั้งหมด",
+          "ชี้คำศัพท์บน Overlay (0 Token): เอาเมาส์ชี้หรือคลิกคำญี่ปุ่นเพื่อดูความหมายไทย + รูปผันกริยา พร้อมกดปุ่ม “Save Text” (เลือกเก็บเฉพาะคำนั้นเข้า Saved Text สดๆ), “สร้าง Flashcard” หรือส่งเข้า “Anki” (AnkiConnect แนบภาพหน้าจอเกม + เสียงอ่าน TTS จาก Web Speech / VOICEVOX / Windows SAPI5)",
+          "แคชแยกเฉพาะของ ScreenTranslator (kotoba-screen-translator-cache-v1): แยกจากแคชหลักของ Kotoba 100% — ในหน้าประวัติจะสแกนหาคำใหม่ที่ไม่มีในพจนานุกรมแบบ 0 Token แล้วขึ้นถามให้กดเก็บเข้าแคช ScreenTranslator (มีปุ่มให้ AI ช่วยเติมความหมาย) เพื่อนำมาชี้แปลบน Overlay ได้ทันที",
+        ],
+        offlineNote:
+          "โหมด WinOCR + Game Hook + พจนานุกรม 228k คำ + แคช ScreenTranslator + Local AI ทำงานออฟไลน์ 0 Token ได้ครบ (Google/Bing Free ใช้เน็ตแต่ไม่เสียโควตา API)",
+        action: {
+          key: "guide.features.action-screen-translator-desktop",
+          label: "ไปที่ Desktop App (ตรวจ Windows OCR)",
+          targetCategory: "desktop",
+        },
+      },
+      {
         key: "guide.features.saved-flashcards",
         title: "Saved Text & Flashcards (คลังข้อความและบัตรคำทบทวน)",
         subtitle: "เก็บบทสนทนาหรือคำศัพท์ที่ชอบไว้ค้นหา แก้ไข วิเคราะห์เชิงลึก และทบทวนแบบออฟไลน์",
         bullets: [
-          "กด “บันทึกข้อความ (Save Text)” หรือ “สร้าง Flashcard” จากหน้า Translation และ Text Extractor ได้ทันที (มีระบบตรวจการ์ดซ้ำพร้อมปุ่ม “เพิ่มอยู่ดี” หากต้องการเก็บแยก)",
+          "กด “บันทึกข้อความ (Save Text)” หรือ “สร้าง Flashcard” จากหน้า Translation, Text Extractor และบน ScreenTranslator Floating Overlay (เลือกบันทึกได้ทั้งแบบ “ทั้งประโยค” จากแถบหัว Overlay หรือชี้คำแล้วกด “Save Text” เพื่อเก็บเฉพาะคำศัพท์นั้น) โดยหน้า Saved Text จะซิงก์รายการใหม่ขึ้นมาแสดงทันที",
           "หน้า Saved Text รองรับค้นหา กรองตามภาษา แก้ไขข้อความ และสั่งวิเคราะห์คำศัพท์เชิงลึกเพิ่มเติมจากรายการที่บันทึกไว้ได้",
           "หน้า Flashcards รองรับสลับลำดับการ์ด (Shuffle), เปิด/ปิดเสียงอ่าน (Furigana), พลิกดูคำตอบ และทำเครื่องหมายจำได้แล้วโดยไม่ต้องต่อเน็ต",
           "ข้อความที่บันทึกไว้ใน Saved Text ยังช่วยให้หน้าแปลดึงคำตอบเดิมขึ้นมาแสดงได้ทันทีโดยไม่เสียโควตา",
@@ -989,6 +1035,7 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
         subtitle: "จัดการพื้นที่จัดเก็บและล้างข้อมูลเมื่อต้องการเริ่มต้นใหม่",
         bullets: [
           "บนแอป Desktop สามารถกด “ล้างแคชภาพ OCR” แยกต่างหากได้โดยไม่ลบคำศัพท์ที่บันทึกไว้",
+          "แคชของ ScreenTranslator (ทั้งแคชคำแปลเกมและคำศัพท์ใหม่ที่กดเก็บไว้ใน kotoba-screen-translator-cache-v1) ถูกแยกออกจากแคชคำแปลหลัก สามารถจัดการหรือล้างเฉพาะส่วนได้ที่เมนู ScreenTranslator → ประวัติ & ทดสอบ",
           "ปุ่ม “Clear All Data” ในหมวด “Data” จะลบคำศัพท์ ข้อความที่บันทึก Flashcards และแคชคำแปลทั้งหมด (ไม่สามารถย้อนกลับได้) แต่จะยังคงการตั้งค่าหลัก API Key และชุดพจนานุกรมในเครื่องไว้",
         ],
         offlineNote: "ข้อมูลทั้งหมดเก็บอยู่ในเครื่องของคุณเท่านั้น",
@@ -1089,7 +1136,7 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
           "พิมพ์ URL ที่ไม่ใช่ http://127.0.0.1:<port> หรือ http://localhost:<port>",
         ],
         fixes: [
-          "เปิด Ollama หรือ LM Studio และเช็กว่าดาวน์โหลดโมเดลไว้แล้วอย่างน้อย 1 ตัว",
+          "เปิด Ollama (ตรวจสอบไอคอนที่ System Tray หรือรัน ollama pull qwen2.5:7b ใน PowerShell เพื่อโหลดโมเดลก่อน) หรือเปิด LM Studio → แท็บ Developer → กด Start Server",
           "เลือก Preset ที่ตรงกับโปรแกรมแล้วกด “ทดสอบการเชื่อมต่อ & โหลดรายชื่อโมเดล” จากนั้นเลือกโมเดล",
           "หากอยากให้สลับไปใช้ Cloud AI อัตโนมัติตอนปิด Ollama ให้เปิดสวิตช์ “สลับไปใช้ Gemini API อัตโนมัติเมื่อ Local AI ไม่ตอบสนอง” หรือกด “ลองแปลด้วย Gemini AI แทน” เป็นครั้ง ๆ",
         ],
@@ -1124,7 +1171,7 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
           "คีย์ลัดซ้ำกับโปรแกรมอื่นที่เปิดอยู่ (ในหมวด Desktop App จะขึ้นว่า “ถูกโปรแกรมอื่นใช้งานอยู่”)",
         ],
         fixes: [
-          "ไปที่หมวด “Desktop App” → “ตั้งค่าคีย์ลัด (Keybinds)” แล้วคลิกที่ปุ่มคีย์ลัดเพื่อกดตั้งปุ่มใหม่ได้ทันที (เช่น Alt+Q หรือ F8) หรือกดรีเซ็ตกลับเป็นค่าเริ่มต้น",
+          "ไปที่หมวด “Desktop App” → “ตั้งค่าคีย์ลัด (Keybinds)” แล้วคลิกที่ปุ่มคีย์ลัดเพื่อกดตั้งปุ่มใหม่ได้ทันที (รองรับทั้งคีย์บอร์ด เช่น Alt+Q, F8 และปุ่มข้างเมาส์ Mouse3 / Mouse4 / Mouse5) หรือกดรีเซ็ตกลับเป็นค่าเริ่มต้น",
           "หรือเปิดหน้า Text Extractor แล้วกดปุ่ม “Capture Screen Text” จากในแอปแทน",
         ],
         action: {
@@ -1132,6 +1179,31 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
           label: "เช็กคีย์ลัดใน Desktop App",
           targetCategory: "desktop",
         },
+      },
+      {
+        key: "guide.trouble.screen-translator-slow",
+        symptom: "ScreenTranslator แปลหน้าจอเกมช้า หรืออยากให้เด้งไวระดับเรียลไทม์",
+        causes: [
+          "ตั้งเครื่องมือแปลหลัก (Primary) เป็น AI แบบไม่เปิด Streaming หรือใช้ Local AI โมเดลใหญ่บน CPU",
+          "ค่า “ความถี่ตรวจจับภาพเปลี่ยน” และ “รอข้อความนิ่ง (Typewriter)” ใน Auto-OCR ตั้งไว้สูงเกินไป",
+        ],
+        fixes: [
+          "ไปที่เมนู ScreenTranslator → หมวด “เครื่องมือแปลภาษา” เลือกเครื่องมือหลักเป็น “Google Free” หรือ “Bing Free” (เร็ว ~150–300ms, 0 Quota) หรือเปิด “โหมด Streaming คำแปล AI” ให้คำแปลไหลขึ้นทีละคำ",
+          "หากต้องการทั้งเร็วและสละสลวย ให้ตั้ง Primary = Google Free + Secondary = AI (ซับ Google เด้งให้อ่านก่อนทันที แล้วซับ AI ขึ้นแถวที่ 2 ตามมา)",
+          "ในหมวด “การตั้งค่าหลัก” → แท็บ OCR ลองลด “ความถี่ตรวจจับภาพเปลี่ยน” เป็น 150–200ms และ “รอข้อความนิ่ง (Typewriter)” เป็น 0–60ms หากเกมไม่ได้พิมพ์ไหลทีละตัว",
+        ],
+      },
+      {
+        key: "guide.trouble.screen-translator-overlay",
+        symptom: "อัปเดต Kotoba-Setup.exe แล้วไม่เห็นหน้าจอใหม่ หรือเผลอล็อกคลิกทะลุบน Overlay",
+        causes: [
+          "Kotoba ตัวเก่ายังเปิดค้างอยู่ใน System Tray (มุมขวาล่าง) ขณะติดตั้งทับ",
+          "เปิดโหมด “คลิกทะลุ (Click-Through)” อยู่ ทำให้คลิกที่หน้าต่าง Overlay ไม่ได้",
+        ],
+        fixes: [
+          "คลิกขวาที่ไอคอน Kotoba ใน System Tray มุมขวาล่าง → เลือก Quit / ออกจากโปรแกรมให้สนิทก่อนติดตั้งทับหรือเปิดใหม่",
+          "หากล็อกคลิกทะลุอยู่ ให้ปลดล็อกได้จากเมนู ScreenTranslator (ปุ่ม “ล็อกคลิกทะลุ” ด้านบน) หรือจากเมนูคลิกขวาใน System Tray",
+        ],
       },
     ],
     faqHeading: "คำถามที่พบบ่อย (FAQ)",
@@ -1195,10 +1267,22 @@ export const USER_GUIDE_CONTENT: UserGuideContent = {
           "บนแอป Desktop ข้อมูลผู้ใช้และคีย์ที่เข้ารหัส (gemini-key.bin, cloud-ai-keys.bin) เก็บแยกไว้ในโฟลเดอร์โปรไฟล์ (เปิดดูได้จากหมวด “Desktop App”) การอัปเดตปกติจะไม่ลบข้อมูลของคุณ แต่หากล้างโปรไฟล์/ข้อมูลเบราว์เซอร์ แคชและพจนานุกรมใน IndexedDB จะถูกล้างไปด้วย (ชุดเริ่มต้น 572 คำสามารถกู้คืนได้ใหม่เมื่อเปิดแอป)",
       },
       {
-        key: "guide.faq.pack-import-limits",
-        question: "นำเข้าไฟล์พจนานุกรม (.json) ได้ใหญ่สุดแค่ไหน?",
+        key: "guide.faq.screen-translator-cache",
+        question: "แคชของ ScreenTranslator กับแคชคำแปลหลักของ Kotoba ใช้ร่วมกันไหม?",
         answer:
-          "รองรับไฟล์รูปแบบ kotoba-dictionary-pack เวอร์ชัน 1 ขนาดไม่เกิน 25 MB และสูงสุด 50,000 คำต่อ 1 ไฟล์ หากนำเข้าชุดที่มีรหัสซ้ำกับชุดเดิม แอปจะถามยืนยันก่อนแทนที่",
+          "แยกออกจากกัน 100% ครับ ScreenTranslator ใช้ฐานข้อมูลเฉพาะชื่อ kotoba-screen-translator-cache-v1 แยกเก็บทั้งคำแปลประโยคเกมและคำศัพท์ใหม่ที่คุณกดบันทึกจากหน้าประวัติ ScreenTranslator เพื่อไม่ให้บทสนทนาเกมมาปนกับแคชหน้า Translation/OCR หลัก และคำศัพท์ที่เก็บไว้ในแคช ScreenTranslator จะถูกนำไปแสดงป๊อปอัปตอนชี้คำบน Floating Overlay ด้วย",
+      },
+      {
+        key: "guide.faq.screen-translator-hook-safe",
+        question: "Game Text Hook Bridge ใน ScreenTranslator ปลอดภัยกับ Antivirus และเกมที่มี Anti-Cheat ไหม?",
+        answer:
+          "ปลอดภัยครับ เพราะ Kotoba ไม่ได้ฉีด DLL เข้าโปรเซสเกมเอง แต่ใช้การเชื่อมต่อแบบ Loopback WebSocket/HTTP ภายในเครื่อง (127.0.0.1 เท่านั้น) เพื่อรับข้อความจาก Textractor, Agent หรือ LunaHook จึงไม่ทำให้ Antivirus ลบไฟล์หรือกระทบ Anti-Cheat ของเกมออนไลน์",
+      },
+      {
+        key: "guide.faq.pack-import-limits",
+        question: "นำเข้าไฟล์พจนานุกรม (.json) ได้ใหญ่สุดแค่ไหน และมีชุดพร้อมดาวน์โหลดไหม?",
+        answer:
+          "รองรับไฟล์รูปแบบ kotoba-dictionary-pack เวอร์ชัน 1 ขนาดไม่เกิน 25 MB และสูงสุด 50,000 คำต่อ 1 ไฟล์ นอกจากนี้ในหน้า “จัดการชุดพจนานุกรม” ยังมีปุ่มดาวน์โหลดและติดตั้งอัตโนมัติสำหรับชุดคำศัพท์ JMdict แปลไทย (รวมสูงสุด 228,401 คำ แยก Pack ไม่ซ้ำกัน) และ Grammar Pack N5–N1 ให้ใช้งานทันทีแบบ 0 Token ครับ",
       },
     ],
   },

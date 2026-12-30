@@ -1,7 +1,9 @@
 import {
   ModelTranslationOutputSchema,
+  OcrProofreadOutputSchema,
   VocabularyResultSchema,
   type ModelTranslationOutput,
+  type OcrProofreadOutput,
   type SourceLanguageChoiceType,
   type SourceLanguageType,
   type TargetLanguageType,
@@ -380,6 +382,51 @@ export function parseVocabularyModelJson(
   };
 
   const validated = VocabularyResultSchema.safeParse(normalized);
+  if (!validated.success) {
+    return { ok: false, error: validated.error };
+  }
+  return { ok: true, data: validated.data };
+}
+
+/**
+ * Shared prompt builder for text-only AI OCR proofreading (Local AI & Cloud AI).
+ * Strictly repairs OCR misreads and removes unrelated stray artifacts without translating.
+ */
+export function buildOcrProofreadPromptMessages(text: string): {
+  system: string;
+  user: string;
+} {
+  return {
+    system: [
+      "You are an OCR post-processing proofreader for Japanese and English text.",
+      "Reply with ONLY a single valid JSON object (no markdown fences, no commentary).",
+      'Schema: {"cleanedText": string, "changesSummary": string | null}.',
+      "Rules:",
+      "1. Fix ONLY obvious OCR character misreads (e.g., 食へました->食べました, 犬気->天気, コ一ヒー->コーヒー, プ口グラム->プログラム, stray spaces/broken kana) and DELETE unrelated stray noise characters from other scripts or UI borders (e.g., こんにちはจิ->こんにちは, はいจิ->はい, ありがとう▼->ありがとう).",
+      "2. NEVER transliterate or convert stray Thai/foreign-script characters into Japanese Katakana or Hiragana (e.g., NEVER turn はいจิ into はいジ — always DELETE จิ completely).",
+      "3. NEVER translate, paraphrase, rewrite style, summarize, or add words.",
+      "4. Keep the original language (Japanese or English) and line breaks intact.",
+      "5. If the text is already clean, return it unchanged and set changesSummary to null.",
+      "6. If you fixed anything, set changesSummary to a very short Thai summary (<= 80 chars), e.g. 'แก้ 食へ→食べ และตัดอักขระส่วนเกิน'.",
+    ].join("\n"),
+    user: `Proofread and clean this OCR text without translating:\n"""\n${text}\n"""`,
+  };
+}
+
+export function parseOcrProofreadModelJson(
+  rawJson: Record<string, unknown>,
+  fallbackText: string
+): { ok: true; data: OcrProofreadOutput } | { ok: false; error: unknown } {
+  const cleanedText =
+    typeof rawJson.cleanedText === "string" && rawJson.cleanedText.trim().length > 0
+      ? rawJson.cleanedText.trim()
+      : fallbackText.trim();
+  const changesSummary = normalizeNullableString(rawJson.changesSummary);
+
+  const validated = OcrProofreadOutputSchema.safeParse({
+    cleanedText,
+    changesSummary,
+  });
   if (!validated.success) {
     return { ok: false, error: validated.error };
   }

@@ -3,6 +3,8 @@
 import { Loader2, RotateCcw } from "lucide-react";
 import ResultCard from "@/components/ResultCard";
 import SaveModal from "@/components/SaveModal";
+import SentenceWordsPanel from "@/components/SentenceWordsPanel";
+import GrammarMatchPanel from "@/components/GrammarMatchPanel";
 import TranslationInputBox from "@/components/translation/TranslationInputBox";
 import TranslationOutputCard from "@/components/translation/TranslationOutputCard";
 import { useTranslationFlow } from "@/hooks/useTranslationFlow";
@@ -101,28 +103,39 @@ export default function TranslationPage() {
 
       {/* Phase 1: Translation Output Display */}
       {flow.translation && (
-        <TranslationOutputCard
-          translation={flow.translation}
-          translationSource={flow.translationSource}
-          localAiModel={flow.localAiModel}
-          cloudAiInfo={flow.cloudAiInfo}
-          dictView={flow.dictView}
-          loading={flow.loading}
-          loadingVocab={flow.loadingVocab}
-          hasVocabResult={Boolean(flow.vocabResult)}
-          vocabSuccessTick={flow.vocabSuccessTick}
-          copiedOutput={flow.copiedOutput}
-          savedTextFeedback={flow.savedTextFeedback}
-          savedCard={flow.savedCard}
-          showDuplicateNotice={flow.pendingDupCard?.target === "translation"}
-          onRetranslate={flow.handleRetranslate}
-          onCopyOutput={() => void flow.handleCopyOutput()}
-          onSaveText={flow.handleSaveText}
-          onAddFlashcard={flow.handleAddFlashcardFromTranslation}
-          onDeepAnalysis={() => void flow.runDeepVocabularyExplanation()}
-          onConfirmAddDuplicateCard={flow.handleConfirmAddDuplicateCard}
-          onDismissDuplicateCard={() => flow.setPendingDupCard(null)}
-        />
+        <>
+          <TranslationOutputCard
+            translation={flow.translation}
+            translationSource={flow.translationSource}
+            localAiModel={flow.localAiModel}
+            cloudAiInfo={flow.cloudAiInfo}
+            dictView={flow.dictView}
+            loading={flow.loading}
+            loadingVocab={flow.loadingVocab}
+            hasVocabResult={Boolean(flow.vocabResult)}
+            vocabSuccessTick={flow.vocabSuccessTick}
+            copiedOutput={flow.copiedOutput}
+            savedTextFeedback={flow.savedTextFeedback}
+            savedCard={flow.savedCard}
+            showDuplicateNotice={flow.pendingDupCard?.target === "translation"}
+            onRetranslate={flow.handleRetranslate}
+            onCopyOutput={() => void flow.handleCopyOutput()}
+            onSaveText={flow.handleSaveText}
+            onAddFlashcard={flow.handleAddFlashcardFromTranslation}
+            onDeepAnalysis={() => void flow.runDeepVocabularyExplanation()}
+            onConfirmAddDuplicateCard={flow.handleConfirmAddDuplicateCard}
+            onDismissDuplicateCard={() => flow.setPendingDupCard(null)}
+          />
+          <SentenceWordsPanel
+            text={flow.translation.originalText}
+            sourceLanguage={flow.translation.sourceLanguage}
+            isSingleWordDictionaryHit={flow.translationSource === "dictionary"}
+          />
+          <GrammarMatchPanel
+            text={flow.translation.originalText}
+            sourceLanguage={flow.translation.sourceLanguage}
+          />
+        </>
       )}
 
       {/* Deep Vocabulary & Grammar Result (When requested) */}

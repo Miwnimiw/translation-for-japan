@@ -74,8 +74,13 @@ export default function SavedTextPage() {
   useEffect(() => {
     isMountedRef.current = true;
     setEntries(getSavedTexts());
+    const onStorage = () => {
+      setEntries(getSavedTexts());
+    };
+    window.addEventListener("storage", onStorage);
     return () => {
       isMountedRef.current = false;
+      window.removeEventListener("storage", onStorage);
       cancelActiveDeepAnalysis();
     };
   }, [cancelActiveDeepAnalysis]);

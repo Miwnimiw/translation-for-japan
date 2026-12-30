@@ -30,7 +30,11 @@ import {
   resolveLocalTranslationLookupAsync,
 } from "@/lib/translation-lookup";
 import { getLocalAiSettings } from "@/lib/local-ai-settings";
-import { getCloudAiSettings, type NonGeminiCloudProviderId } from "@/lib/cloud-ai-settings";
+import {
+  getCloudAiSettings,
+  getCloudProviderDisplayName,
+  type NonGeminiCloudProviderId,
+} from "@/lib/cloud-ai-settings";
 import {
   buildTranslateRequestPayload,
   extractCloudFromCacheKey,
@@ -54,12 +58,15 @@ import {
   lookupWebOcrCacheAsync,
   storeWebOcrCacheAsync,
 } from "@/lib/ocr-cache-db";
+import { cleanOcrText, getOcrAutoCleanEnabled } from "@/lib/ocr-text-cleaner";
 import {
   DEFAULT_KEYBINDS,
   getKeybinds,
   isEditableEventTarget,
   isKeybindRecordingActive,
+  isMouseAccelerator,
   matchesKeyboardEvent,
+  matchesMouseEvent,
   saveKeybinds,
   subscribeKeybinds,
 } from "@/lib/keybinds";
@@ -74,6 +81,15 @@ export interface ElectronOcrJobMeta {
   hasRetainedCrop: boolean;
   fromCache?: boolean;
   cacheMatchType?: "exact" | "perceptual";
+}
+
+export interface OcrCleanupState {
+  rawText: string;
+  cleanedText: string;
+  summaryLabel: string;
+  source: "auto" | "ai";
+  isRestored: boolean;
+  providerLabel?: string;
 }
 
 // Survives React Strict Mode double-mount and /ocr -> /translation -> /ocr roundtrips
@@ -117,6 +133,14 @@ export function useOcrFlow() {
   const [modalText, setModalText] = useState<string | null>(null);
   const [captureShortcut, setCaptureShortcut] = useState<string>(DEFAULT_KEYBINDS.captureScreen);
 
+  // OCR Cleanup & AI Proofread state
+  const [ocrCleanup, setOcrCleanup] = useState<OcrCleanupState | null>(null);
+  const [isProofreading, setIsProofreading] = useState(false);
+  const [aiProofreadError, setAiProofreadError] = useState<string | null>(null);
+  const [aiProofreadNote, setAiProofreadNote] = useState<string | null>(null);
+  const proofreadAbortControllerRef = useRef<AbortController | null>(null);
+  const proofreadNoteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   // Upload Image states
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
@@ -144,6 +168,141 @@ export function useOcrFlow() {
   const lastDirectTranslateParamsRef = useRef<TranslationCacheKeyParams | null>(null);
   const savedTextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const savedCardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const applyExtractedOcrText = useCallback((rawExtracted: string) => {
+    setAiProofreadError(null);
+    setAiProofreadNote(null);
+    if (getOcrAutoCleanEnabled()) {
+      const cleaned = cleanOcrText(rawExtracted);
+      if (cleaned.changed) {
+        setOcrCleanup({
+          rawText: rawExtracted,
+          cleanedText: cleaned.cleanedText,
+          summaryLabel: cleaned.summaryLabel || "ปรับข้อความอัตโนมัติ",
+          source: "auto",
+          isRestored: false,
+        });
+        setText(cleaned.cleanedText);
+        setModalText(cleaned.cleanedText);
+        return;
+      }
+    }
+    setOcrCleanup(null);
+    setText(rawExtracted);
+    setModalText(rawExtracted);
+  }, []);
+
+  const handleRestoreRawOcrText = useCallback(() => {
+    setOcrCleanup((prev) => {
+      if (!prev || prev.isRestored) return prev;
+      setText(prev.rawText);
+      setModalText((cur) => (cur !== null ? prev.rawText : cur));
+      return { ...prev, isRestored: true };
+    });
+  }, []);
+
+  const handleReapplyOcrCleanup = useCallback(() => {
+    setOcrCleanup((prev) => {
+      if (!prev || !prev.isRestored) return prev;
+      setText(prev.cleanedText);
+      setModalText((cur) => (cur !== null ? prev.cleanedText : cur));
+      return { ...prev, isRestored: false };
+    });
+  }, []);
+
+  const handleAiProofreadOcrText = useCallback(
+    async (overrideText?: string) => {
+      const input = (overrideText ?? text).trim();
+      if (!input || isProofreading) return;
+
+      if (proofreadAbortControllerRef.current) {
+        proofreadAbortControllerRef.current.abort();
+      }
+      const controller = new AbortController();
+      proofreadAbortControllerRef.current = controller;
+
+      setIsProofreading(true);
+      setAiProofreadError(null);
+      setAiProofreadNote(null);
+
+      try {
+        const routing = resolveLocalAiRouting(getLocalAiSettings(), {
+          cloudSettings: getCloudAiSettings(),
+        });
+        const payload: Record<string, unknown> = {
+          text: input,
+          provider: routing.provider,
+        };
+        if (routing.provider === "local" && routing.localConfig) {
+          payload.localConfig = routing.localConfig;
+        } else if (routing.provider === "cloud" && routing.cloudConfig) {
+          payload.cloudConfig = routing.cloudConfig;
+        }
+
+        const res = await fetch("/api/ocr/clean", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+
+        const data = await res.json();
+        if (!isMountedRef.current || controller.signal.aborted) return;
+
+        if (!res.ok || !data?.success) {
+          throw new Error(data?.error?.message || "ตรวจแก้ข้อความด้วย AI ไม่สำเร็จ");
+        }
+
+        const nextText = typeof data.cleanedText === "string" ? data.cleanedText.trim() : "";
+        if (!nextText) {
+          throw new Error("ผลลัพธ์การตรวจแก้ข้อความว่างเปล่า");
+        }
+
+        const providerLabel =
+          data.provider === "local"
+            ? "Local AI (0 Token)"
+            : data.provider === "cloud" && data.cloudPreset
+              ? getCloudProviderDisplayName(data.cloudPreset)
+              : "Gemini AI";
+
+        if (data.changed && nextText !== input) {
+          setOcrCleanup({
+            rawText: input,
+            cleanedText: nextText,
+            summaryLabel:
+              typeof data.changesSummary === "string" && data.changesSummary.trim()
+                ? data.changesSummary.trim()
+                : "แก้คำที่สแกนเพี้ยนเรียบร้อย",
+            source: "ai",
+            isRestored: false,
+            providerLabel,
+          });
+          setText(nextText);
+          setModalText((cur) => (cur !== null ? nextText : cur));
+        } else {
+          setAiProofreadNote(`ตรวจแล้ว (${providerLabel}): ไม่พบคำสแกนเพี้ยน`);
+          if (proofreadNoteTimerRef.current) clearTimeout(proofreadNoteTimerRef.current);
+          proofreadNoteTimerRef.current = setTimeout(() => {
+            if (isMountedRef.current) setAiProofreadNote(null);
+            proofreadNoteTimerRef.current = null;
+          }, 3500);
+        }
+      } catch (err) {
+        if (!isMountedRef.current || controller.signal.aborted) return;
+        setAiProofreadError(
+          err instanceof Error ? err.message : "เกิดข้อผิดพลาดในการตรวจแก้ข้อความด้วย AI"
+        );
+      } finally {
+        if (proofreadAbortControllerRef.current === controller) {
+          proofreadAbortControllerRef.current = null;
+          if (isMountedRef.current) {
+            setIsProofreading(false);
+          }
+        }
+      }
+    },
+    [text, isProofreading]
+  );
 
   // Detect Electron environment after mount (avoids SSR/client hydration mismatch)
   const [isElectron, setIsElectron] = useState(false);
@@ -447,8 +606,7 @@ export function useOcrFlow() {
         setIsOcrLoading(false);
         setOcrError(null);
         resetDirectTranslationState();
-        setText(extracted);
-        setModalText(extracted);
+        applyExtractedOcrText(extracted);
         setLastElectronJobMeta({
           jobId: job.id,
           engine: job.engine,
@@ -499,7 +657,7 @@ export function useOcrFlow() {
       offJobUpdate();
       offError();
     };
-  }, [resetDirectTranslationState]);
+  }, [resetDirectTranslationState, applyExtractedOcrText]);
 
   // -------------------------------------------------------------
   // 2. Dynamic Keyboard Shortcut Listener (User-customizable OCR Keybind)
@@ -540,8 +698,23 @@ export function useOcrFlow() {
       }
     }
 
+    function handleMouseDown(e: MouseEvent) {
+      if (isKeybindRecordingActive()) return;
+      if (!captureShortcut || !isMouseAccelerator(captureShortcut)) return;
+      // On Electron Desktop, the global WindowsMouseHookManager already fires triggerCapture
+      if (typeof window !== "undefined" && window.electronAPI?.isElectron) return;
+      if (matchesMouseEvent(e, captureShortcut)) {
+        e.preventDefault();
+        void startScreenCapture();
+      }
+    }
+
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    window.addEventListener("mousedown", handleMouseDown, true);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("mousedown", handleMouseDown, true);
+    };
   }, [startScreenCapture, captureShortcut]);
 
   // -------------------------------------------------------------
@@ -584,8 +757,7 @@ export function useOcrFlow() {
       if (cachedHit) {
         setLastElectronJobMeta(null);
         resetDirectTranslationState();
-        setText(cachedHit.text);
-        setModalText(cachedHit.text);
+        applyExtractedOcrText(cachedHit.text);
         return;
       }
 
@@ -620,8 +792,7 @@ export function useOcrFlow() {
       );
       setLastElectronJobMeta(null);
       resetDirectTranslationState();
-      setText(extracted);
-      setModalText(extracted);
+      applyExtractedOcrText(extracted);
     } catch (err) {
       if (isAbortError(err, controller) || !isCurrentOcrRequest(requestId, controller)) {
         return;
@@ -779,8 +950,7 @@ export function useOcrFlow() {
       if (cachedHit) {
         setLastElectronJobMeta(null);
         resetDirectTranslationState();
-        setText(cachedHit.text);
-        setModalText(cachedHit.text);
+        applyExtractedOcrText(cachedHit.text);
         clearUploadedImage();
         return;
       }
@@ -813,8 +983,7 @@ export function useOcrFlow() {
       );
       setLastElectronJobMeta(null);
       resetDirectTranslationState();
-      setText(extracted);
-      setModalText(extracted);
+      applyExtractedOcrText(extracted);
       clearUploadedImage();
     } catch (err) {
       if (isAbortError(err, controller) || !isCurrentOcrRequest(requestId, controller)) {
@@ -844,6 +1013,11 @@ export function useOcrFlow() {
       }
       if (savedTextTimerRef.current) clearTimeout(savedTextTimerRef.current);
       if (savedCardTimerRef.current) clearTimeout(savedCardTimerRef.current);
+      if (proofreadNoteTimerRef.current) clearTimeout(proofreadNoteTimerRef.current);
+      if (proofreadAbortControllerRef.current) {
+        proofreadAbortControllerRef.current.abort();
+        proofreadAbortControllerRef.current = null;
+      }
     };
   }, []);
 
@@ -1163,6 +1337,14 @@ export function useOcrFlow() {
     resetDirectTranslationState();
     setText("");
     setLastElectronJobMeta(null);
+    setOcrCleanup(null);
+    setAiProofreadError(null);
+    setAiProofreadNote(null);
+    if (proofreadAbortControllerRef.current) {
+      proofreadAbortControllerRef.current.abort();
+      proofreadAbortControllerRef.current = null;
+      setIsProofreading(false);
+    }
     if (typeof window !== "undefined" && window.electronAPI?.clearRetainedOcrCrop) {
       void window.electronAPI.clearRetainedOcrCrop();
     }
@@ -1313,6 +1495,10 @@ export function useOcrFlow() {
     ocrError,
     setOcrError,
     lastElectronJobMeta,
+    ocrCleanup,
+    isProofreading,
+    aiProofreadError,
+    aiProofreadNote,
     modalText,
     captureShortcut,
     imagePreview,
@@ -1338,6 +1524,9 @@ export function useOcrFlow() {
     handleRegionSelected,
     handleModalConfirm,
     handleRereadWithGemini,
+    handleRestoreRawOcrText,
+    handleReapplyOcrCleanup,
+    handleAiProofreadOcrText,
     handleModalCaptureAgain,
     handleModalCancel,
     clearUploadedImage,

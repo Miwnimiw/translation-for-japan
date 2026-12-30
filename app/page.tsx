@@ -2,9 +2,10 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Languages, Layers, ArrowRight } from "lucide-react";
+import { Languages, Layers, ArrowRight, MonitorPlay, Sparkles } from "lucide-react";
 import { VocabularyEntry, FlashcardEntry } from "@/lib/types";
 import { getVocabulary, getFlashcards } from "@/lib/storage";
+import { dispatchOpenOnboarding } from "@/lib/onboarding";
 
 export default function DashboardPage() {
   const [vocab, setVocab] = useState<VocabularyEntry[]>([]);
@@ -19,11 +20,21 @@ export default function DashboardPage() {
 
   return (
     <div className="max-w-3xl mx-auto px-5 sm:px-8 py-8 sm:py-10">
-      <header className="mb-8">
-        <h1 className="font-display text-3xl text-ink dark:text-ink-dark">おかえりなさい</h1>
-        <p className="text-sm text-ink-soft dark:text-ink-dark/60 mt-1">
-          พร้อมเรียนรู้คำศัพท์ใหม่วันนี้หรือยัง?
-        </p>
+      <header className="mb-8 flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="font-display text-3xl text-ink dark:text-ink-dark">おかえりなさい</h1>
+          <p className="text-sm text-ink-soft dark:text-ink-dark/60 mt-1">
+            พร้อมเรียนรู้คำศัพท์ใหม่วันนี้หรือยัง?
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => dispatchOpenOnboarding("tutorial")}
+          className="kotoba-btn focus-ring inline-flex items-center gap-1.5 rounded-lg border border-line dark:border-line-dark bg-paper dark:bg-paper-dark px-3 py-1.5 text-xs font-medium text-ai-700 dark:text-ai-200 hover:border-ai-300 dark:hover:border-ai-500"
+        >
+          <Sparkles size={13} />
+          เปิด Tutorial แนะนำใช้งาน
+        </button>
       </header>
 
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-8">
@@ -33,37 +44,53 @@ export default function DashboardPage() {
         <StatCard label="รอทบทวน" value={Math.max(cards.length - knownCount, 0)} />
       </div>
 
-      <div className="grid sm:grid-cols-2 gap-3 mb-10">
+      <div className="grid sm:grid-cols-3 gap-3 mb-10">
         <Link
           href="/translation"
           className="kotoba-card focus-ring group flex items-center justify-between border border-line dark:border-line-dark rounded-lg p-5 hover:border-ai-300"
         >
-          <div className="flex items-center gap-3">
-            <div className="rounded-full bg-ai-50 dark:bg-ai-700/20 p-2.5 text-ai-600 dark:text-ai-300">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="rounded-full bg-ai-50 dark:bg-ai-700/20 p-2.5 text-ai-600 dark:text-ai-300 shrink-0">
               <Languages size={18} className="kotoba-icon-translate" />
             </div>
-            <div>
-              <p className="font-medium text-ink dark:text-ink-dark">เริ่มแปลภาษา</p>
-              <p className="text-xs text-ink-soft dark:text-ink-dark/50">Japanese / English → Thai</p>
+            <div className="min-w-0">
+              <p className="font-medium text-ink dark:text-ink-dark truncate">เริ่มแปลภาษา</p>
+              <p className="text-xs text-ink-soft dark:text-ink-dark/50 truncate">Japanese / English → Thai</p>
             </div>
           </div>
-          <ArrowRight size={16} className="kotoba-arrow-nudge text-ink-soft/40 group-hover:text-ai-600 dark:group-hover:text-ai-300" />
+          <ArrowRight size={16} className="kotoba-arrow-nudge shrink-0 text-ink-soft/40 group-hover:text-ai-600 dark:group-hover:text-ai-300" />
         </Link>
 
         <Link
           href="/flashcards"
           className="kotoba-card focus-ring group flex items-center justify-between border border-line dark:border-line-dark rounded-lg p-5 hover:border-vermilion/40"
         >
-          <div className="flex items-center gap-3">
-            <div className="rounded-full bg-vermilion/10 p-2.5 text-vermilion">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="rounded-full bg-vermilion/10 p-2.5 text-vermilion shrink-0">
               <Layers size={18} className="kotoba-icon-layers" />
             </div>
-            <div>
-              <p className="font-medium text-ink dark:text-ink-dark">เริ่มทบทวน Flashcards</p>
-              <p className="text-xs text-ink-soft dark:text-ink-dark/50">{cards.length} การ์ดพร้อมทบทวน</p>
+            <div className="min-w-0">
+              <p className="font-medium text-ink dark:text-ink-dark truncate">ทบทวน Flashcards</p>
+              <p className="text-xs text-ink-soft dark:text-ink-dark/50 truncate">{cards.length} การ์ดพร้อมทบทวน</p>
             </div>
           </div>
-          <ArrowRight size={16} className="kotoba-arrow-nudge text-ink-soft/40 group-hover:text-vermilion" />
+          <ArrowRight size={16} className="kotoba-arrow-nudge shrink-0 text-ink-soft/40 group-hover:text-vermilion" />
+        </Link>
+
+        <Link
+          href="/screen-translator"
+          className="kotoba-card focus-ring group flex items-center justify-between border border-line dark:border-line-dark rounded-lg p-5 hover:border-violet-400/60"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="rounded-full bg-violet-500/10 p-2.5 text-violet-600 dark:text-violet-300 shrink-0">
+              <MonitorPlay size={18} />
+            </div>
+            <div className="min-w-0">
+              <p className="font-medium text-ink dark:text-ink-dark truncate">ScreenTranslator</p>
+              <p className="text-xs text-ink-soft dark:text-ink-dark/50 truncate">Overlay แปลเกม · 0 Token</p>
+            </div>
+          </div>
+          <ArrowRight size={16} className="kotoba-arrow-nudge shrink-0 text-ink-soft/40 group-hover:text-violet-600 dark:group-hover:text-violet-300" />
         </Link>
       </div>
 

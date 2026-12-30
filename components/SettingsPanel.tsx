@@ -14,6 +14,7 @@ import {
   Download,
   Upload,
   BookOpen,
+  BookMarked,
   Cpu,
   Check,
   CheckCircle2,
@@ -37,6 +38,7 @@ import {
   saveTranslationCacheConfigAsync,
 } from "@/lib/translation-cache-db";
 import { clearWebOcrCacheAsync } from "@/lib/ocr-cache-db";
+import { getOcrAutoCleanEnabled, setOcrAutoCleanEnabled } from "@/lib/ocr-text-cleaner";
 import {
   ensureStarterSeeded,
   getDictionaryEnabled,
@@ -83,8 +85,10 @@ import PersonalizationPanel from "./settings/PersonalizationPanel";
 import MotionSettings from "./settings/MotionSettings";
 import CloudAiProviderSettings from "./settings/CloudAiProviderSettings";
 import KeybindSettings from "./settings/KeybindSettings";
+import OllamaModelDownloader from "./settings/OllamaModelDownloader";
 import TranslationCacheModal from "./TranslationCacheModal";
 import DictionaryManagerModal from "./DictionaryManagerModal";
+import GrammarReferenceModal from "./GrammarReferenceModal";
 import LocalAiHardwareModal from "./LocalAiHardwareModal";
 import SettingsCategoryIcon from "./SettingsCategoryIcon";
 import UserGuideView from "./UserGuideView";
@@ -141,6 +145,7 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
   const [dictInfoDismissed, setDictInfoDismissed] = useState(true);
   const [dictStats, setDictStats] = useState<DictionaryStats | null>(null);
   const [dictManagerOpen, setDictManagerOpen] = useState(false);
+  const [grammarRefOpen, setGrammarRefOpen] = useState(false);
   const [dictManagerInitialTab, setDictManagerInitialTab] = useState<"installed" | "catalog">(
     "installed"
   );
@@ -178,6 +183,7 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
   const [keyBusy, setKeyBusy] = useState(false);
   const [keyMessage, setKeyMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [ocrEngine, setOcrEngine] = useState<DesktopOcrEngine>("auto");
+  const [ocrAutoClean, setOcrAutoClean] = useState(true);
   const [winOcrStatus, setWinOcrStatus] = useState<DesktopWindowsOcrStatus | null>(null);
 
   const panelTopRef = useRef<HTMLDivElement | null>(null);
@@ -257,6 +263,7 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
   useEffect(() => {
     isMountedRef.current = true;
     setDefaultLanguage(getSettings().defaultLanguage);
+    setOcrAutoClean(getOcrAutoCleanEnabled());
     setCanClearOcrCache(
       typeof window !== "undefined" &&
         (typeof window.electronAPI?.clearOcrCache === "function" ||
@@ -1363,6 +1370,48 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
 
       <section className={sectionSpacing}>
         <h3 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50 mb-3">
+          OCR Text Cleanup
+        </h3>
+        <div className="border border-line dark:border-line-dark rounded-lg p-4 flex items-start justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-medium text-ink dark:text-ink-dark">
+                ปรับข้อความ OCR อัตโนมัติ
+              </span>
+              <span className="inline-flex items-center rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 px-2 py-0.5 text-[10px] font-medium">
+                0 Token
+              </span>
+            </div>
+            <p className="text-xs text-ink-soft dark:text-ink-dark/60 leading-relaxed">
+              ตัดเศษอักขระต่างภาษาที่ไม่เกี่ยวข้อง (เช่น こんにちはจิ → こんにちは), สัญลักษณ์ขอบเกม (▼, |)
+              และแก้คาตาคานะที่ OCR อ่านเพี้ยนอัตโนมัติ พร้อมปุ่มคืนค่าต้นฉบับใน 1 คลิก
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={ocrAutoClean}
+            aria-label="เปิดหรือปิดการปรับข้อความ OCR อัตโนมัติ"
+            onClick={() => {
+              const next = !ocrAutoClean;
+              setOcrAutoClean(next);
+              setOcrAutoCleanEnabled(next);
+            }}
+            className={`kotoba-btn focus-ring relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+              ocrAutoClean ? "bg-ai-600" : "bg-line dark:bg-line-dark"
+            }`}
+          >
+            <span
+              className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                ocrAutoClean ? "translate-x-6" : "translate-x-1"
+              }`}
+            />
+          </button>
+        </div>
+      </section>
+
+      <section className={sectionSpacing}>
+        <h3 className="text-xs uppercase tracking-wide text-ink-soft dark:text-ink-dark/50 mb-3">
           About Kotoba
         </h3>
         <div className="border border-line dark:border-line-dark rounded-lg p-4 space-y-2 text-sm">
@@ -1701,6 +1750,13 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
             >
               <Download size={13} /> ดาวน์โหลด Pack
             </button>
+            <button
+              type="button"
+              onClick={() => setGrammarRefOpen(true)}
+              className="kotoba-btn focus-ring inline-flex items-center gap-1.5 text-xs font-medium text-ink dark:text-ink-dark border border-line dark:border-line-dark rounded px-3 py-1.5 hover:border-ai-300 dark:hover:border-ai-500"
+            >
+              <BookMarked size={13} /> คู่มือไวยากรณ์ N5–N1
+            </button>
           </div>
 
           {dictImporting && (
@@ -1971,6 +2027,35 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
             )}
           </div>
 
+          <OllamaModelDownloader
+            baseUrl={localAiUrlInput}
+            preset={localAiSettings.preset}
+            selectedModel={localAiSettings.model}
+            installedModels={localAiModels}
+            ollamaConnected={localAiStatusMsg === null ? null : localAiStatusMsg.ok}
+            hardwareInfo={systemHardwareInfo}
+            onSelectModel={(modelId) => {
+              const next = saveLocalAiSettings({
+                model: modelId,
+                enabled: true,
+                warningAcknowledged: true,
+              });
+              setLocalAiSettings(next);
+            }}
+            onModelInstalled={async (modelId) => {
+              const next = saveLocalAiSettings({
+                model: modelId,
+                enabled: true,
+                warningAcknowledged: true,
+                baseUrl: localAiUrlInput.trim() || LOCAL_AI_PRESETS.ollama,
+              });
+              setLocalAiSettings(next);
+              setLocalAiModels((prev) => (prev.includes(modelId) ? prev : [modelId, ...prev]));
+              await handleTestLocalAiConnection();
+            }}
+            onRecheckConnection={() => void handleTestLocalAiConnection()}
+          />
+
           {/* Explicit Gemini Fallback Toggle (Default OFF) */}
           <div className="mt-3 flex items-center justify-between gap-3 rounded bg-surface dark:bg-surface-dark/70 border border-line/70 dark:border-line-dark px-3 py-2">
             <div>
@@ -2128,6 +2213,11 @@ export default function SettingsPanel({ mode = "page" }: SettingsPanelProps) {
         hardwareInfo={systemHardwareInfo}
         onClose={() => setLocalAiHardwareModal(null)}
         onConfirmEnable={handleConfirmEnableLocalAi}
+      />
+
+      <GrammarReferenceModal
+        open={grammarRefOpen}
+        onClose={() => setGrammarRefOpen(false)}
       />
     </>
   );

@@ -83,6 +83,10 @@ export interface ScreenOcrWatchManager {
   scanNow: () => Promise<ScreenOcrWatchState>;
   addRegion: (label?: string) => ScreenOcrWatchState;
   replaceRegion: (label?: string) => ScreenOcrWatchState;
+  replaceRegionAtBounds: (
+    bounds: ScreenOverlayBounds,
+    options?: { label?: string; autoStart?: boolean; scanImmediately?: boolean }
+  ) => ScreenOcrWatchState;
   removeRegion: (id: string) => ScreenOcrWatchState;
   toggleRegionEnabled: (id: string, enabled: boolean) => ScreenOcrWatchState;
   setRegions: (nextRegions: readonly PinnedOcrRegion[]) => ScreenOcrWatchState;
@@ -116,9 +120,10 @@ export function validateLocalOcrLoopbackUrl(rawUrl: string): string {
 }
 
 const MAX_PINNED_REGIONS = 4;
-const MIN_REGION_W = 80;
-const MIN_REGION_H = 36;
+const MIN_REGION_W = 40;
+const MIN_REGION_H = 24;
 const PERSIST_DEBOUNCE_MS = 300;
+const BOUNDS_RESCAN_DEBOUNCE_MS = 240;
 
 interface PersistedWatchData {
   regions: PinnedOcrRegion[];
@@ -172,6 +177,7 @@ export function createScreenOcrWatchManager(
   let error: string | null = null;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let persistTimer: ReturnType<typeof setTimeout> | null = null;
+  let boundsScanTimer: ReturnType<typeof setTimeout> | null = null;
   let tickInFlight = false;
   let activeAbort: AbortController | null = null;
   let disposed = false;
@@ -362,8 +368,18 @@ export function createScreenOcrWatchManager(
           height: Math.max(MIN_REGION_H, Math.round(b.height)),
         };
         watchMachine.reset();
+        lastEmittedText = "";
         schedulePersist();
         emitState();
+        if (running) {
+          if (boundsScanTimer) clearTimeout(boundsScanTimer);
+          boundsScanTimer = setTimeout(() => {
+            boundsScanTimer = null;
+            if (running && !disposed) {
+              void runTick(true);
+            }
+          }, BOUNDS_RESCAN_DEBOUNCE_MS);
+        }
       };
 
       win.on("move", handleBoundsUpdated);
@@ -632,25 +648,61 @@ export function createScreenOcrWatchManager(
   }
 
   function replaceRegion(label?: string): ScreenOcrWatchState {
+    const primary = screen.getPrimaryDisplay();
+    return replaceRegionAtBounds(computeDefaultPinnedRegionBounds(primary.workArea, 0), {
+      label,
+      autoStart: false,
+      scanImmediately: false,
+    });
+  }
+
+  function replaceRegionAtBounds(
+    rawBounds: ScreenOverlayBounds,
+    options?: { label?: string; autoStart?: boolean; scanImmediately?: boolean }
+  ): ScreenOcrWatchState {
     if (disposed) return getState();
     for (const id of Array.from(frameWindows.keys())) {
       destroyFrameWindow(id);
     }
-    const primary = screen.getPrimaryDisplay();
+    const cleanBounds: ScreenOverlayBounds = {
+      x: Math.round(rawBounds.x),
+      y: Math.round(rawBounds.y),
+      width: Math.max(MIN_REGION_W, Math.round(rawBounds.width)),
+      height: Math.max(MIN_REGION_H, Math.round(rawBounds.height)),
+    };
     regions = [
       {
         id: `reg_${crypto.randomUUID().slice(0, 8)}`,
-        label: label && label.trim() ? label.trim() : "กล่องบทสนทนา",
-        bounds: computeDefaultPinnedRegionBounds(primary.workArea, 0),
+        label: options?.label && options.label.trim() ? options.label.trim() : "กล่องบทสนทนา",
+        bounds: cleanBounds,
         enabled: true,
       },
     ];
     framesVisible = true;
     lastEmittedText = "";
+    error = null;
     watchMachine.reset();
     schedulePersist();
     syncFrameWindows();
+
+    if (options?.autoStart) {
+      running = true;
+      status = "watching";
+      emitState();
+      if (options.scanImmediately !== false) {
+        void runTick(true).finally(() => {
+          if (running && !disposed) scheduleNextTick();
+        });
+      } else {
+        scheduleNextTick();
+      }
+      return getState();
+    }
+
     emitState();
+    if (options?.scanImmediately) {
+      void runTick(true);
+    }
     return getState();
   }
 
@@ -777,6 +829,10 @@ export function createScreenOcrWatchManager(
       clearTimeout(persistTimer);
       persistTimer = null;
     }
+    if (boundsScanTimer) {
+      clearTimeout(boundsScanTimer);
+      boundsScanTimer = null;
+    }
     if (activeAbort) {
       activeAbort.abort();
       activeAbort = null;
@@ -797,6 +853,7 @@ export function createScreenOcrWatchManager(
     scanNow,
     addRegion,
     replaceRegion,
+    replaceRegionAtBounds,
     removeRegion,
     toggleRegionEnabled,
     setRegions,

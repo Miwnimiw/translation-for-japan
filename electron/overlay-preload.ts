@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from "electron";
 
 export interface OverlayArmPayload {
   token: string;
+  mode?: "capture" | "pin-ocr";
 }
 
 export interface OverlayRegionPayload {

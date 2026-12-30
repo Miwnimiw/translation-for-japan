@@ -127,10 +127,14 @@ export default function ScreenTranslatorOverlayPage() {
       ocrWatchRunning={Boolean(ocrWatchState?.running)}
       ocrWatchStatus={ocrWatchState?.status ?? "idle"}
       hasPinnedRegions={(ocrWatchState?.regions.length ?? 0) > 0}
+      framesVisible={Boolean(ocrWatchState?.framesVisible)}
       onReloadEntry={(targetEntry) =>
         broadcastScreenTranslatorMessage({ type: "request-reload", entry: targetEntry })
       }
-      onPinOcrRegion={() => void window.electronAPI?.replaceScreenOcrRegion?.()}
+      onPinOcrRegion={() => void window.electronAPI?.selectScreenOcrRegion?.()}
+      onToggleFramesVisible={() =>
+        void window.electronAPI?.setScreenOcrFramesVisible?.(!ocrWatchState?.framesVisible)
+      }
       onScanOcrNow={() => void window.electronAPI?.scanScreenOcrNow?.()}
       onToggleOcrWatch={() => void window.electronAPI?.toggleScreenOcrWatch?.()}
       onPrevHistory={() => setHistoryIndex((i) => Math.min(history.length - 1, i + 1))}

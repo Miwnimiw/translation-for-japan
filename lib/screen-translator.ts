@@ -81,7 +81,8 @@ export interface ScreenTranslatorSettings {
   autoCleanOcr: boolean;
   dedupeStutter: boolean;
   extractSpeakerName: boolean;
-  overlayOpacity: number; // 0.15..0.98
+  overlayOpacity: number; // 0..0.98 (0 = pure transparent floating text)
+  autoHideToolbar: boolean;
   fontSize: number; // 14..34
   originalFontSize: number; // 12..26
   originalColor: string; // #RRGGBB
@@ -165,7 +166,8 @@ export const DEFAULT_SCREEN_TRANSLATOR_SETTINGS: ScreenTranslatorSettings = {
   autoCleanOcr: true,
   dedupeStutter: true,
   extractSpeakerName: true,
-  overlayOpacity: 0.82,
+  overlayOpacity: 0,
+  autoHideToolbar: true,
   fontSize: 20,
   originalFontSize: 15,
   originalColor: "#F8FAFC",
@@ -531,10 +533,14 @@ export function sanitizeScreenTranslatorSettings(raw: unknown): ScreenTranslator
         : DEFAULT_SCREEN_TRANSLATOR_SETTINGS.extractSpeakerName,
     overlayOpacity: clamp(
       obj.overlayOpacity ?? DEFAULT_SCREEN_TRANSLATOR_SETTINGS.overlayOpacity,
-      0.15,
+      0,
       0.98,
       DEFAULT_SCREEN_TRANSLATOR_SETTINGS.overlayOpacity
     ),
+    autoHideToolbar:
+      typeof obj.autoHideToolbar === "boolean"
+        ? obj.autoHideToolbar
+        : DEFAULT_SCREEN_TRANSLATOR_SETTINGS.autoHideToolbar,
     fontSize: Math.round(
       clamp(
         obj.fontSize ?? DEFAULT_SCREEN_TRANSLATOR_SETTINGS.fontSize,

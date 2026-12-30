@@ -323,6 +323,7 @@ declare global {
     scanScreenOcrNow?: () => Promise<DesktopScreenOcrWatchState | null>;
     addScreenOcrRegion?: (label?: string) => Promise<DesktopScreenOcrWatchState | null>;
     replaceScreenOcrRegion?: (label?: string) => Promise<DesktopScreenOcrWatchState | null>;
+    selectScreenOcrRegion?: () => Promise<boolean>;
     removeScreenOcrRegion?: (id: string) => Promise<DesktopScreenOcrWatchState | null>;
     toggleScreenOcrRegion?: (
       id: string,

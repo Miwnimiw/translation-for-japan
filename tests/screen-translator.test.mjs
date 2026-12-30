@@ -137,6 +137,17 @@ test("sanitizeScreenTranslatorSettings clamps bounds and restores defaults on in
   assert.equal(cleaned.originalFontSize, 26);
   assert.equal(cleaned.sourceLanguage, "Japanese");
   assert.equal(cleaned.maxHistory, 10);
+
+  const transparent = st.sanitizeScreenTranslatorSettings({
+    overlayOpacity: 0,
+    autoHideToolbar: false,
+  });
+  assert.equal(transparent.overlayOpacity, 0);
+  assert.equal(transparent.autoHideToolbar, false);
+
+  const negOpacity = st.sanitizeScreenTranslatorSettings({ overlayOpacity: -0.5 });
+  assert.equal(negOpacity.overlayOpacity, 0);
+  assert.equal(negOpacity.autoHideToolbar, true);
 });
 
 test("electron screen-overlay pure geometry helpers clamp default bounds and detect off-screen displays", () => {

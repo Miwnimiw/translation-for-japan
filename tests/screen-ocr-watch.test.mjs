@@ -220,11 +220,82 @@ test("Phase 2 pinned region bounds, content protection, AppShell isolation, and 
     "screen-ocr-watch-toggle",
     "screen-ocr-watch-scan-now",
     "screen-ocr-watch-add-region",
+    "screen-ocr-watch-select-region",
     "screen-ocr-watch-remove-region",
     "screen-ocr-watch-set-frames-visible",
     "screen-ocr-watch-update-config",
   ]) {
     assert.ok(mainSrc.includes(channel), `electron/main.ts missing ${channel}`);
     assert.ok(preloadSrc.includes(channel), `electron/preload.ts missing ${channel}`);
+  }
+});
+
+test("replaceRegionAtBounds clamps exact user-drawn bounds, shows frame, and auto-starts watch", () => {
+  const createdWindows = [];
+  class FakeBrowserWindow {
+    constructor(opts) {
+      this.bounds = { x: opts.x, y: opts.y, width: opts.width, height: opts.height };
+      this.webContents = { on() {} };
+      createdWindows.push(this);
+    }
+    isDestroyed() { return false; }
+    setContentProtection() {}
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    on() {}
+    once() {}
+    loadURL() { return Promise.resolve(); }
+    showInactive() {}
+    destroy() {}
+    getBounds() { return this.bounds; }
+  }
+
+  const fakeMod = loadTsModule("electron/screen-ocr-watch.ts", {
+    electron: {
+      BrowserWindow: FakeBrowserWindow,
+      screen: {
+        getAllDisplays: () => [{ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }],
+        getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }),
+        dipToScreenRect: (_win, r) => r,
+      },
+      clipboard: {},
+    },
+  });
+
+  const tmpDir = fs.mkdtempSync(path.join(process.cwd(), ".tmp-ocr-watch-test-"));
+  const stateUpdates = [];
+  try {
+    const manager = fakeMod.createScreenOcrWatchManager({
+      userDataDir: tmpDir,
+      preloadPath: path.resolve("electron/preload.ts"),
+      nextUrl: "http://127.0.0.1:3399",
+      isAppUrl: () => true,
+      roiCapture: {
+        isSupported: () => true,
+        probeRegions: () => Promise.resolve([]),
+        captureRegionPng: () => Promise.resolve(Buffer.alloc(0)),
+      },
+      recognizePng: () => Promise.resolve({ text: "", engine: "windows" }),
+      onStateChanged: (st) => stateUpdates.push(st),
+      onOcrText: () => {},
+    });
+
+    manager.addRegion("เก่า 1");
+    manager.addRegion("เก่า 2");
+    assert.equal(manager.getState().regions.length, 2);
+
+    const next = manager.replaceRegionAtBounds(
+      { x: 120.4, y: 240.6, width: 20, height: 10 },
+      { label: "ลากเอง", autoStart: true, scanImmediately: false }
+    );
+    assert.equal(next.regions.length, 1);
+    assert.equal(next.regions[0].label, "ลากเอง");
+    assert.deepEqual({ ...next.regions[0].bounds }, { x: 120, y: 241, width: 40, height: 24 });
+    assert.equal(next.framesVisible, true);
+    assert.equal(next.running, true);
+    assert.ok(stateUpdates.length > 0);
+    manager.dispose();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

@@ -106,6 +106,7 @@
       const BLUR_GRACE_MS = 150;
 
       let activeToken = null;
+      let activeMode = "capture";
       let armedAt = 0;
       let isDragging = false;
       let hasSelection = false;
@@ -210,6 +211,7 @@
           paintRafId = 0;
         }
         activeToken = payload.token;
+        activeMode = payload.mode === "pin-ocr" ? "pin-ocr" : "capture";
         armedAt = performance.now();
         isDragging = false;
         hasSelection = false;
@@ -218,6 +220,19 @@
         startY = 0;
         endX = 0;
         endY = 0;
+
+        if (activeMode === "pin-ocr") {
+          backdrop.style.background = "rgba(0, 0, 0, 0.14)";
+          selectionBox.style.border = "1.5px solid #38bdf8";
+          selectionBox.style.boxShadow = "0 0 0 99999px rgba(0, 0, 0, 0.14)";
+          hint.textContent = "ลากคลุมข้อความบนหน้าจอเพื่อแปลแบบเรียลไทม์  |  ปล่อยเมาส์เพื่อเริ่มทันที  |  Esc / คลิกขวา = ยกเลิก";
+        } else {
+          backdrop.style.background = "rgba(0, 0, 0, 0.42)";
+          selectionBox.style.border = "2px solid #3b82f6";
+          selectionBox.style.boxShadow = "0 0 0 99999px rgba(0, 0, 0, 0.42)";
+          hint.textContent = "ลากเมาส์เพื่อเลือกพื้นที่  |  Enter / ✓ จับข้อความ = ยืนยัน  |  Esc / คลิกขวา = ยกเลิก";
+        }
+
         clearVisuals(false);
 
         const tokenForPaint = activeToken;
@@ -305,6 +320,15 @@
         endX = e.clientX;
         endY = e.clientY;
         const rect = getRect();
+        if (activeMode === "pin-ocr") {
+          if (rect.width >= 24 && rect.height >= 16) {
+            finishSelection(rect);
+          } else {
+            hasSelection = false;
+            clearVisuals(false);
+          }
+          return;
+        }
         if (rect.width > MIN_SELECTION_PX && rect.height > MIN_SELECTION_PX) {
           hasSelection = true;
           scheduleRender();

@@ -237,7 +237,7 @@ test("Wiring checks: Streaming route, Overlay Reload + Save Text, isolated ST ca
   const overlayPage = fs.readFileSync(path.resolve("app/overlay/page.tsx"), "utf-8");
   assert.ok(overlayPage.includes("request-reload"));
   assert.ok(overlayPage.includes("stream-update"));
-  assert.ok(overlayPage.includes("replaceScreenOcrRegion"));
+  assert.ok(overlayPage.includes("selectScreenOcrRegion"));
   assert.ok(overlayPage.includes("deleteScreenTranslatorHistoryEntry"));
   assert.ok(overlayPage.includes("clearScreenTranslatorHistory"));
 

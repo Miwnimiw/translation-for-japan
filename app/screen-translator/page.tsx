@@ -469,6 +469,7 @@ export default function ScreenTranslatorPage() {
   function handleResetDisplayDefaults() {
     const next = saveScreenTranslatorSettings({
       overlayOpacity: DEFAULT_SCREEN_TRANSLATOR_SETTINGS.overlayOpacity,
+      autoHideToolbar: DEFAULT_SCREEN_TRANSLATOR_SETTINGS.autoHideToolbar,
       fontSize: DEFAULT_SCREEN_TRANSLATOR_SETTINGS.fontSize,
       originalFontSize: DEFAULT_SCREEN_TRANSLATOR_SETTINGS.originalFontSize,
       originalColor: DEFAULT_SCREEN_TRANSLATOR_SETTINGS.originalColor,
@@ -562,11 +563,18 @@ export default function ScreenTranslatorPage() {
           ocrWatchRunning={Boolean(ocrWatch?.running)}
           ocrWatchStatus={ocrWatch?.status ?? "idle"}
           hasPinnedRegions={(ocrWatch?.regions.length ?? 0) > 0}
+          framesVisible={Boolean(ocrWatch?.framesVisible)}
           onReloadEntry={(target) =>
             void handleManualTranslate(target.rawText || target.cleanedText, { bypassCache: true })
           }
           onPinOcrRegion={
-            isElectron ? () => void window.electronAPI?.replaceScreenOcrRegion?.() : undefined
+            isElectron ? () => void window.electronAPI?.selectScreenOcrRegion?.() : undefined
+          }
+          onToggleFramesVisible={
+            isElectron
+              ? () =>
+                  void window.electronAPI?.setScreenOcrFramesVisible?.(!ocrWatch?.framesVisible)
+              : undefined
           }
           onScanOcrNow={isElectron ? () => void handleScanOcrNow() : undefined}
           onToggleOcrWatch={isElectron ? () => void handleToggleOcrWatch() : undefined}
@@ -967,12 +975,21 @@ export default function ScreenTranslatorPage() {
                         <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
+                            onClick={() => void window.electronAPI?.selectScreenOcrRegion?.()}
+                            className="kotoba-btn focus-ring inline-flex items-center gap-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 px-3.5 py-1.5 text-xs font-medium text-white shadow-sm"
+                          >
+                            <Pin size={13} />
+                            ลากคลุมกรอบ OCR
+                          </button>
+                          <button
+                            type="button"
                             disabled={(ocrWatch?.regions.length ?? 0) >= 4}
                             onClick={() => void window.electronAPI?.addScreenOcrRegion?.()}
-                            className="kotoba-btn focus-ring inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-paper dark:bg-paper-dark px-3 py-1.5 text-xs font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-500/10 disabled:opacity-45"
+                            title="เพิ่มกรอบ OCR เสริม (สูงสุด 4 กรอบ เช่น แยกชื่อตัวละครกับบทพูด)"
+                            className="kotoba-btn focus-ring inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-paper dark:bg-paper-dark px-2.5 py-1.5 text-xs font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-500/10 disabled:opacity-45"
                           >
                             <Plus size={13} />
-                            ปักหมุดกรอบ OCR
+                            เพิ่มกรอบ
                           </button>
                           <button
                             type="button"
@@ -1573,15 +1590,28 @@ export default function ScreenTranslatorPage() {
                   </div>
 
                   <label className="block space-y-1">
-                    <div className="flex justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="text-ink-soft dark:text-ink-dark/75">ความเข้มพื้นหลัง Overlay</span>
-                      <span className="font-mono text-ink dark:text-ink-dark">
-                        {Math.round(settings.overlayOpacity * 100)}%
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => updateSetting("overlayOpacity", 0)}
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-medium border ${
+                            settings.overlayOpacity <= 0.01
+                              ? "bg-ai-600 border-ai-600 text-white"
+                              : "border-line dark:border-line-dark text-ink-soft dark:text-ink-dark/70 hover:text-ink dark:hover:text-ink-dark"
+                          }`}
+                        >
+                          โปร่งใส 0%
+                        </button>
+                        <span className="font-mono text-ink dark:text-ink-dark">
+                          {Math.round(settings.overlayOpacity * 100)}%
+                        </span>
+                      </div>
                     </div>
                     <input
                       type="range"
-                      min={15}
+                      min={0}
                       max={98}
                       value={Math.round(settings.overlayOpacity * 100)}
                       onChange={(e) =>
@@ -1639,6 +1669,15 @@ export default function ScreenTranslatorPage() {
                         className="accent-ai-600"
                       />
                       แสดงชื่อเครื่องมือแปลและความเร็วบนแถบหัว Overlay
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer text-ink dark:text-ink-dark">
+                      <input
+                        type="checkbox"
+                        checked={settings.autoHideToolbar}
+                        onChange={(e) => updateSetting("autoHideToolbar", e.target.checked)}
+                        className="accent-ai-600"
+                      />
+                      ซ่อนแถบปุ่มอัตโนมัติเมื่อเอาเมาส์ออก (Auto-Hide Toolbar)
                     </label>
                   </div>
                 </div>

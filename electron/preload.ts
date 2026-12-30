@@ -377,6 +377,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
   replaceScreenOcrRegion: (label?: string): Promise<ScreenOcrWatchState | null> =>
     ipcRenderer.invoke("screen-ocr-watch-replace-region", label),
 
+  selectScreenOcrRegion: (): Promise<boolean> =>
+    ipcRenderer.invoke("screen-ocr-watch-select-region"),
+
   removeScreenOcrRegion: (id: string): Promise<ScreenOcrWatchState | null> =>
     ipcRenderer.invoke("screen-ocr-watch-remove-region", id),
 

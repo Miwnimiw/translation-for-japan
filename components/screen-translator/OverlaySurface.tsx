@@ -8,16 +8,19 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Crop,
   Database,
   Eraser,
-  ExternalLink,
+  Eye,
+  EyeOff,
+  GripHorizontal,
   Layers,
   Loader2,
   Lock,
   Pause,
-  Pin,
   Play,
   RefreshCw,
+  Settings,
   Trash2,
   Unlock,
   User,
@@ -60,8 +63,10 @@ interface OverlaySurfaceProps {
   ocrWatchRunning?: boolean;
   ocrWatchStatus?: "idle" | "watching" | "settling" | "ocr" | "error";
   hasPinnedRegions?: boolean;
+  framesVisible?: boolean;
   onReloadEntry?: (entry: ScreenTranslatorEntry) => void;
   onPinOcrRegion?: () => void;
+  onToggleFramesVisible?: () => void;
   onScanOcrNow?: () => void;
   onToggleOcrWatch?: () => void;
   onPrevHistory?: () => void;
@@ -121,8 +126,10 @@ export default function OverlaySurface({
   ocrWatchRunning = false,
   ocrWatchStatus = "idle",
   hasPinnedRegions = false,
+  framesVisible = false,
   onReloadEntry,
   onPinOcrRegion,
+  onToggleFramesVisible,
   onScanOcrNow,
   onToggleOcrWatch,
   onPrevHistory,
@@ -144,6 +151,7 @@ export default function OverlaySurface({
   const [ankiBusy, setAnkiBusy] = useState(false);
   const [ankiFeedback, setAnkiFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [isHovered, setIsHovered] = useState(false);
   const scanReqRef = useRef(0);
   const clearConfirmTimerRef = useRef<number | null>(null);
 
@@ -288,7 +296,7 @@ export default function OverlaySurface({
   );
 
   const textShadowStyle = settings.textStroke
-    ? "0 1px 3px rgba(0,0,0,0.95), 0 0 8px rgba(0,0,0,0.75)"
+    ? "-1.5px -1.5px 0 rgba(0,0,0,0.95), 1.5px -1.5px 0 rgba(0,0,0,0.95), -1.5px 1.5px 0 rgba(0,0,0,0.95), 1.5px 1.5px 0 rgba(0,0,0,0.95), 0 0 6px rgba(0,0,0,0.9)"
     : "none";
 
   function handleSaveTokenFlashcard(tok: SentenceTokenMatch, allowDuplicate = false) {
@@ -393,26 +401,54 @@ export default function OverlaySurface({
     ? activeToken.matchedTerm + "\u001F" + (activeToken.matchedReading ?? "")
     : null;
 
+  const hasActiveContent = Boolean(entry || streamingPreview || translating || error || activeToken);
+  const showToolbar =
+    !isStandaloneWindow ||
+    !settings.autoHideToolbar ||
+    isHovered ||
+    confirmClearAll ||
+    !hasActiveContent;
+  const isPureTransparent = settings.overlayOpacity <= 0.01;
+  const showGlassShell = !isPureTransparent || isHovered || !hasActiveContent || !isStandaloneWindow;
+
   return (
     <div
-      className={`group relative flex flex-col justify-between text-white select-text border border-white/15 overflow-hidden transition-colors ${
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseLeave={() => setIsHovered(false)}
+      className={`group relative flex flex-col justify-between text-white select-text border overflow-hidden transition-all duration-150 ${
         isStandaloneWindow ? "h-screen w-screen rounded-xl" : "rounded-xl min-h-[168px]"
       }`}
       style={{
-        backgroundColor: `rgba(12, 16, 26, ${settings.overlayOpacity})`,
-        backdropFilter: "blur(10px)",
+        backgroundColor: showGlassShell
+          ? isPureTransparent
+            ? "rgba(12, 16, 26, 0.14)"
+            : `rgba(12, 16, 26, ${settings.overlayOpacity})`
+          : "transparent",
+        borderColor: showGlassShell
+          ? isPureTransparent
+            ? "rgba(255, 255, 255, 0.16)"
+            : "rgba(255, 255, 255, 0.15)"
+          : "transparent",
+        backdropFilter: !isPureTransparent ? "blur(8px)" : "none",
       }}
     >
-      {/* Top Drag Handle & Mini-Toolbar */}
+      {/* Top Drag Handle & Compact Auto-Hide Icon Toolbar */}
       <div
-        className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-white/10 bg-black/25 text-[11px] text-white/80 shrink-0"
+        className={`flex items-center justify-between gap-2 px-2.5 py-1 text-[11px] text-white/85 shrink-0 transition-opacity duration-150 ${
+          isPureTransparent && isStandaloneWindow
+            ? "mx-1.5 mt-1 rounded-lg border border-white/15 bg-slate-950/75 backdrop-blur-md"
+            : "border-b border-white/10 bg-black/25"
+        } ${showToolbar ? "opacity-100" : "opacity-0 pointer-events-none"}`}
         style={
           isStandaloneWindow
             ? ({ WebkitAppRegion: "drag" } as React.CSSProperties)
             : undefined
         }
       >
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0">
+          {isStandaloneWindow && (
+            <GripHorizontal size={13} className="text-white/50 shrink-0" />
+          )}
           <span
             className={`inline-block h-2 w-2 rounded-full shrink-0 ${
               translating || ocrWatchStatus === "ocr"
@@ -422,21 +458,23 @@ export default function OverlaySurface({
                   : "bg-slate-400"
             }`}
           />
-          <span className="font-medium tracking-wide truncate">
-            Kotoba ScreenTranslator
-          </span>
+          {!isStandaloneWindow && (
+            <span className="font-medium tracking-wide truncate">
+              Kotoba ScreenTranslator
+            </span>
+          )}
           {entry?.profileName && (
             <span className="hidden sm:inline-flex items-center rounded-full bg-indigo-500/25 border border-indigo-400/35 px-2 py-0.5 text-[10px] text-indigo-200 shrink-0">
               {entry.profileName}
             </span>
           )}
           {ocrWatchRunning && !translating && (
-            <span className="inline-flex items-center rounded-full bg-sky-500/25 border border-sky-400/35 px-2 py-0.5 text-[10px] text-sky-200 shrink-0">
+            <span className="inline-flex items-center rounded-full bg-sky-500/25 border border-sky-400/35 px-1.5 py-0.5 text-[10px] text-sky-200 shrink-0">
               {ocrWatchStatus === "ocr"
-                ? "กำลังอ่าน OCR..."
+                ? "OCR..."
                 : ocrWatchStatus === "settling"
-                  ? "รอข้อความนิ่ง..."
-                  : "Auto-OCR"}
+                  ? "รอข้อความ..."
+                  : "Auto"}
             </span>
           )}
           {entry && !translating && settings.showProviderBadge && (
@@ -572,12 +610,25 @@ export default function OverlaySurface({
             <button
               type="button"
               onClick={onPinOcrRegion}
-              title="ปักหมุดกรอบ OCR ใหม่ (ลบกรอบเก่าออกแล้ววางกรอบใหม่แทน)"
+              title="ลากคลุมกรอบ OCR ใหม่บนหน้าจอ (เริ่มแปลอัตโนมัติ)"
               className={`p-1 rounded hover:bg-white/15 ${
-                hasPinnedRegions ? "text-sky-300 hover:text-white" : "text-white/80 hover:text-white"
+                hasPinnedRegions ? "text-sky-300 hover:text-white" : "text-white/85 hover:text-white"
               }`}
             >
-              <Pin size={13} />
+              <Crop size={13} />
+            </button>
+          )}
+
+          {hasPinnedRegions && onToggleFramesVisible && (
+            <button
+              type="button"
+              onClick={onToggleFramesVisible}
+              title={framesVisible ? "ซ่อนเส้นกรอบ OCR" : "แสดงเส้นกรอบ OCR"}
+              className={`p-1 rounded hover:bg-white/15 ${
+                framesVisible ? "text-sky-300 hover:text-white" : "text-white/60 hover:text-white"
+              }`}
+            >
+              {framesVisible ? <Eye size={13} /> : <EyeOff size={13} />}
             </button>
           )}
 
@@ -641,10 +692,10 @@ export default function OverlaySurface({
             <button
               type="button"
               onClick={onOpenDashboard}
-              title="เปิดศูนย์ควบคุม ScreenTranslator"
+              title="เปิดตั้งค่า ScreenTranslator"
               className="p-1 rounded hover:bg-white/15 text-white/80 hover:text-white"
             >
-              <ExternalLink size={13} />
+              <Settings size={13} />
             </button>
           )}
 
@@ -718,11 +769,11 @@ export default function OverlaySurface({
           <>
             {!entry && !translating && (
               <div className="py-3 text-center space-y-1">
-                <p className="text-sm text-white/80" style={{ textShadow: textShadowStyle }}>
-                  พร้อมแปลหน้าจอแล้ว — ก๊อปข้อความญี่ปุ่น/อังกฤษ (Ctrl+C) หรือส่งจาก Dashboard
+                <p className="text-sm text-white/90" style={{ textShadow: textShadowStyle }}>
+                  กดไอคอน ลากคลุมกรอบ OCR ด้านบน เพื่อลากครอบข้อความและแปลสดทันที
                 </p>
-                <p className="text-[11px] text-white/50">
-                  เอาเมาส์ชี้หรือคลิกคำญี่ปุ่นเพื่อดูความหมายจากพจนานุกรม 228,401 คำ (0 Token)
+                <p className="text-[11px] text-white/65" style={{ textShadow: textShadowStyle }}>
+                  หรือก๊อปข้อความญี่ปุ่น/อังกฤษ (Ctrl+C) · ชี้คำญี่ปุ่นดูความหมาย 0 Token
                 </p>
               </div>
             )}

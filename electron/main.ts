@@ -193,9 +193,11 @@ let pendingMainNavigation: string | null = null;
 
 interface ArmedCaptureState {
   token: string;
+  mode: "capture" | "pin-ocr";
   displayId: number;
   displayBounds: Electron.Rectangle;
   displayScale: number;
+  restoreFramesVisible?: boolean;
 }
 let armedCapture: ArmedCaptureState | null = null;
 
@@ -1466,7 +1468,11 @@ function handleOverlayGone(reason: "closed" | "crashed"): void {
   overlayWindow = null;
   overlayCreatePromise = null;
   if (captureInProgress || armedCapture) {
+    const prevArmed = armedCapture;
     armedCapture = null;
+    if (prevArmed?.mode === "pin-ocr" && prevArmed.restoreFramesVisible) {
+      screenOcrWatchManager.setFramesVisible(true);
+    }
     restoreAfterCapture();
     perfFlush(reason);
   }
@@ -1570,6 +1576,7 @@ async function triggerScreenCapture(): Promise<void> {
     const token = crypto.randomUUID();
     armedCapture = {
       token,
+      mode: "capture",
       displayId: display.id,
       displayBounds: { ...display.bounds },
       displayScale: display.scaleFactor || 1,
@@ -1577,7 +1584,7 @@ async function triggerScreenCapture(): Promise<void> {
 
     win.setBounds(display.bounds);
     win.setAlwaysOnTop(true, "screen-saver");
-    win.webContents.send("overlay-arm", { token });
+    win.webContents.send("overlay-arm", { token, mode: "capture" });
     win.show();
     win.focus();
     perfMark("overlay_shown");
@@ -1588,6 +1595,56 @@ async function triggerScreenCapture(): Promise<void> {
     restoreAfterCapture();
     perfFlush("error");
     notifyCaptureError(err instanceof Error ? err.message : String(err));
+  }
+}
+
+async function triggerPinOcrRegionSelection(): Promise<boolean> {
+  if (captureInProgress) {
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      overlayWindow.focus();
+    }
+    return false;
+  }
+  captureInProgress = true;
+  hiddenForCapture = false;
+  clearOverlayIdleTimer();
+
+  const hadVisibleFrames = screenOcrWatchManager.getState().framesVisible;
+  if (hadVisibleFrames) {
+    screenOcrWatchManager.setFramesVisible(false);
+  }
+
+  try {
+    const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    const win = await ensureOverlayWindow();
+    if (win.isDestroyed()) {
+      throw new Error("Overlay window is unavailable");
+    }
+
+    const token = crypto.randomUUID();
+    armedCapture = {
+      token,
+      mode: "pin-ocr",
+      displayId: display.id,
+      displayBounds: { ...display.bounds },
+      displayScale: display.scaleFactor || 1,
+      restoreFramesVisible: hadVisibleFrames,
+    };
+
+    win.setBounds(display.bounds);
+    win.setAlwaysOnTop(true, "screen-saver");
+    win.webContents.send("overlay-arm", { token, mode: "pin-ocr" });
+    win.show();
+    win.focus();
+    return true;
+  } catch (err) {
+    console.error("[Kotoba] Pin OCR region select error:", err);
+    armedCapture = null;
+    captureInProgress = false;
+    if (hadVisibleFrames) {
+      screenOcrWatchManager.setFramesVisible(true);
+    }
+    return false;
   }
 }
 
@@ -1830,6 +1887,23 @@ async function handleRegionSelected(payload: RawOverlayRegionPayload): Promise<v
       scheduleOverlayIdleReclaim();
     }
 
+    if (armed.mode === "pin-ocr") {
+      captureInProgress = false;
+      hiddenForCapture = false;
+      const bounds = {
+        x: Math.round(armed.displayBounds.x + x),
+        y: Math.round(armed.displayBounds.y + y),
+        width: Math.max(40, Math.round(width)),
+        height: Math.max(24, Math.round(height)),
+      };
+      screenOverlayManager.open();
+      screenOcrWatchManager.replaceRegionAtBounds(bounds, {
+        autoStart: true,
+        scanImmediately: true,
+      });
+      return;
+    }
+
     // Wait for ~2 frames after overlay hide (and enforce >= 60ms after non-blocking mainWindow.hide).
     const mainHideRemaining =
       hiddenForCapture && mainWindowHiddenAtMs > 0
@@ -1971,10 +2045,14 @@ function setupIPC(): void {
     if (!fromOverlay(event)) return;
     if (!armedCapture) return;
     if (typeof token === "string" && token !== armedCapture.token) return;
+    const prevArmed = armedCapture;
     armedCapture = null;
     if (overlayWindow && !overlayWindow.isDestroyed()) {
       overlayWindow.hide();
       scheduleOverlayIdleReclaim();
+    }
+    if (prevArmed?.mode === "pin-ocr" && prevArmed.restoreFramesVisible) {
+      screenOcrWatchManager.setFramesVisible(true);
     }
     restoreAfterCapture();
     perfFlush("cancel");
@@ -2165,6 +2243,11 @@ function setupIPC(): void {
   ipcMain.handle("screen-ocr-watch-replace-region", (event, label?: unknown) => {
     if (!fromApp(event)) return null;
     return screenOcrWatchManager.replaceRegion(typeof label === "string" ? label : undefined);
+  });
+
+  ipcMain.handle("screen-ocr-watch-select-region", async (event) => {
+    if (!fromApp(event)) return false;
+    return triggerPinOcrRegionSelection();
   });
 
   ipcMain.handle("screen-ocr-watch-remove-region", (event, id: unknown) => {
